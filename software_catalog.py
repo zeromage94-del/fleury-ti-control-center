@@ -79,20 +79,38 @@ $packages=@($cfg.packages)
 if($packages.Count -lt 1 -or $packages.Count -gt 20){throw 'Quantidade não permitida.'}
 $principal=New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if(-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'A identidade WinRM não possui privilégios administrativos. Não haverá elevação automática.'}
-$w=Get-Command winget.exe -ErrorAction SilentlyContinue
-if(-not $w){
- $candidate=Get-ChildItem -Path "$env:ProgramFiles\WindowsApps\Microsoft.DesktopAppInstaller_*_x64__8wekyb3d8bbwe\winget.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
- if($candidate){$winget=$candidate.FullName}
-}else{$winget=$w.Source}
-if(-not $winget){throw 'WinGet indisponível no contexto WinRM. Use implantação corporativa compatível; nenhum bypass será aplicado.'}
+$winget=$null
+$candidate=Get-ChildItem -Path "$env:ProgramFiles\WindowsApps\Microsoft.DesktopAppInstaller_*__8wekyb3d8bbwe\winget.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+if($candidate -and $candidate.Length -gt 0){$winget=$candidate.FullName}
+if(-not $winget){
+ $w=Get-Command winget.exe -ErrorAction SilentlyContinue
+ if($w -and $w.Source){$winget=$w.Source}
+}
+if(-not $winget){throw 'WinGet indisponível no contexto WinRM. Instale o App Installer (DesktopAppInstaller) compatível; nenhum bypass será aplicado.'}
 $done=@()
 foreach($id in $packages){
  if([string]$id -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]{2,100}$'){throw 'ID inválido.'}
- $msg=(& $winget install --id ([string]$id) --exact --source winget --scope machine --silent --disable-interactivity --accept-source-agreements --accept-package-agreements 2>&1 | Out-String)
-
- $code=$LASTEXITCODE
- $message=([string]$msg).Trim()
- $done+=[PSCustomObject]@{Pacote=[string]$id;CodigoSaida=$code;Escopo='machine';ReinicioNecessario=($code -eq 3010);Resultado=$message.Substring(0,[Math]::Min(1000,$message.Length))}
+ $prevEAP=$ErrorActionPreference
+ $ErrorActionPreference='Continue'
+ try{
+  $rawLines=@(& $winget install --id ([string]$id) --exact --source winget --scope machine --silent --disable-interactivity --accept-source-agreements --accept-package-agreements 2>&1 | ForEach-Object { "$_" })
+  $code=$LASTEXITCODE
+ }finally{
+  $ErrorActionPreference=$prevEAP
+ }
+ $cleanLines=@($rawLines | ForEach-Object { (($_ -replace '\x1b\[[0-9;]*[A-Za-z]','') -split "`r")[-1].Trim() } | Where-Object { $_ -and $_ -notmatch '^[\\|/-]$' })
+ $message=($cleanLines -join "`n").Trim()
+ if($message.Length -gt 1000){$message=$message.Substring($message.Length-1000)}
+ $desc=switch($code){
+  0 {'Instalado com sucesso'}
+  3010 {'Instalado; reinicialização necessária'}
+  -1978335189 {'Já instalado e atualizado na máquina'}
+  -1978335135 {'Já instalado na máquina'}
+  -1978335215 {'Pacote sem instalador compatível com escopo machine'}
+  -1978335212 {'Pacote não encontrado na fonte WinGet'}
+  default {'Consulte Código de Saída e Resultado'}
+ }
+ $done+=[PSCustomObject]@{Pacote=[string]$id;CodigoSaida=$code;StatusDescricao=$desc;Escopo='machine';ReinicioNecessario=($code -eq 3010);Resultado=$message}
 }
 [PSCustomObject]@{Computador=$env:COMPUTERNAME;Escopo='machine';Instalacoes=$done;Observacao='Sem fallback para usuário. Pacotes sem instalador por máquina falham explicitamente. Não configura preferências individuais nem reinicia a estação.'}
 '''
@@ -102,16 +120,17 @@ DISK_GUIDED_PS = r'''param($json)
 $ErrorActionPreference='Stop'
 $os=Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
 $vol=Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$env:SystemDrive'" -ErrorAction Stop
-$drives=@(Get-PhysicalDisk -ErrorAction SilentlyContinue | Select-Object FriendlyName,MediaType,HealthStatus,OperationalStatus)
+$rawDrives=@(Get-PhysicalDisk -ErrorAction SilentlyContinue)
+$drives=@($rawDrives | Select-Object FriendlyName,@{N='MediaType';E={[string]$_.MediaType}},@{N='HealthStatus';E={[string]$_.HealthStatus}},@{N='OperationalStatus';E={[string]$_.OperationalStatus}})
 $measure=@(Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -ErrorAction SilentlyContinue | Where-Object {$_.Name -ne '_Total'} | Select-Object -First 6 Name,PercentIdleTime,AvgDiskQueueLength,DiskBytesPersec)
-$errors=@(Get-WinEvent -FilterHashtable @{LogName='System';Level=2;StartTime=(Get-Date).AddDays(-3)} -MaxEvents 100 -ErrorAction SilentlyContinue | Where-Object {$_.ProviderName -match 'disk|stor|nvme|ntfs|volmgr'} | Select-Object -First 8 TimeCreated,ProviderName,Id,Message)
+$errors=@(Get-WinEvent -FilterHashtable @{LogName='System';Level=2;StartTime=(Get-Date).AddDays(-3)} -MaxEvents 100 -ErrorAction SilentlyContinue | Where-Object {$_.ProviderName -match 'disk|stor|nvme|ntfs|volmgr'} | Select-Object -First 8 @{N='TimeCreated';E={if($_.TimeCreated){$_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')}else{''}}},ProviderName,Id,Message)
 $recommend=New-Object 'System.Collections.Generic.List[string]'
-$free=[math]::Round(([double]$vol.FreeSpace/[double]$vol.Size)*100,1)
+$free=if([double]$vol.Size -gt 0){[math]::Round(([double]$vol.FreeSpace/[double]$vol.Size)*100,1)}else{0}
 if($free -lt 12){ $recommend.Add('Espaço livre baixo: limpar TEMP antigo e investigar capacidade; não apagar dados do laboratório.') }
-if(@($drives | Where-Object {$_.HealthStatus -and $_.HealthStatus -ne 'Healthy'}).Count -gt 0 -or $errors.Count -gt 0){$recommend.Add('Possível problema físico ou de I/O: abrir chamado de hardware e garantir backup antes de reparos.')}
-if(@($drives | Where-Object {$_.MediaType -eq 'HDD'}).Count -gt 0){$recommend.Add('Disco mecânico identificado: avaliar migração para SSD conforme política da TI.')}
+if(@($rawDrives | Where-Object {$_.HealthStatus -and [string]$_.HealthStatus -ne 'Healthy'}).Count -gt 0 -or $errors.Count -gt 0){$recommend.Add('Possível problema físico ou de I/O: abrir chamado de hardware e garantir backup antes de reparos.')}
+if(@($rawDrives | Where-Object {[string]$_.MediaType -eq 'HDD'}).Count -gt 0){$recommend.Add('Disco mecânico identificado: avaliar migração para SSD conforme política da TI.')}
 if($recommend.Count -eq 0){$recommend.Add('Correlacionar os processos e o monitor de recursos com o horário da lentidão; evite alterar serviços sem evidências.')}
-[PSCustomObject]@{Computador=$env:COMPUTERNAME; SO=$os.Caption; EspacoLivrePorcento=$free; Armazenamento=$drives; Amostras=$measure; EventosDisco=$errors; Recomendacoes=$recommend; Nota='Diagnóstico somente leitura; não é reparo universal para disco 100%.'}
+[PSCustomObject]@{Computador=$env:COMPUTERNAME; SO=$os.Caption; EspacoLivrePorcento=$free; Armazenamento=$drives; Amostras=$measure; EventosDisco=$errors; Recomendacoes=@($recommend.ToArray()); Nota='Diagnóstico somente leitura; não é reparo universal para disco 100%.'}
 '''
 
 
@@ -122,20 +141,35 @@ $packages=@($cfg.packages)
 if($packages.Count -lt 1 -or $packages.Count -gt 20){throw 'Quantidade não permitida.'}
 $principal=New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if(-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'A identidade WinRM não possui privilégios administrativos. Não haverá elevação automática.'}
-$w=Get-Command winget.exe -ErrorAction SilentlyContinue
-if(-not $w){
- $candidate=Get-ChildItem -Path "$env:ProgramFiles\WindowsApps\Microsoft.DesktopAppInstaller_*_x64__8wekyb3d8bbwe\winget.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
- if($candidate){$winget=$candidate.FullName}
-}else{$winget=$w.Source}
-if(-not $winget){throw 'WinGet indisponível no contexto WinRM. Use implantação corporativa compatível; nenhum bypass será aplicado.'}
+$winget=$null
+$candidate=Get-ChildItem -Path "$env:ProgramFiles\WindowsApps\Microsoft.DesktopAppInstaller_*__8wekyb3d8bbwe\winget.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+if($candidate -and $candidate.Length -gt 0){$winget=$candidate.FullName}
+if(-not $winget){
+ $w=Get-Command winget.exe -ErrorAction SilentlyContinue
+ if($w -and $w.Source){$winget=$w.Source}
+}
+if(-not $winget){throw 'WinGet indisponível no contexto WinRM. Instale o App Installer (DesktopAppInstaller) compatível; nenhum bypass será aplicado.'}
 $done=@()
 foreach($id in $packages){
  if([string]$id -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]{2,100}$'){throw 'ID inválido.'}
- $msg=(& $winget uninstall --id ([string]$id) --exact --source winget --scope machine --all-versions --silent --disable-interactivity --accept-source-agreements 2>&1 | Out-String)
-
- $code=$LASTEXITCODE
- $message=([string]$msg).Trim()
- $done+=[PSCustomObject]@{Pacote=[string]$id;CodigoSaida=$code;Escopo='machine';ReinicioNecessario=($code -eq 3010);Resultado=$message.Substring(0,[Math]::Min(1000,$message.Length))}
+ $prevEAP=$ErrorActionPreference
+ $ErrorActionPreference='Continue'
+ try{
+  $rawLines=@(& $winget uninstall --id ([string]$id) --exact --source winget --scope machine --all-versions --silent --disable-interactivity --accept-source-agreements 2>&1 | ForEach-Object { "$_" })
+  $code=$LASTEXITCODE
+ }finally{
+  $ErrorActionPreference=$prevEAP
+ }
+ $cleanLines=@($rawLines | ForEach-Object { (($_ -replace '\x1b\[[0-9;]*[A-Za-z]','') -split "`r")[-1].Trim() } | Where-Object { $_ -and $_ -notmatch '^[\\|/-]$' })
+ $message=($cleanLines -join "`n").Trim()
+ if($message.Length -gt 1000){$message=$message.Substring($message.Length-1000)}
+ $desc=switch($code){
+  0 {'Desinstalado com sucesso'}
+  3010 {'Desinstalado; reinicialização necessária'}
+  -1978335212 {'Pacote não encontrado no escopo machine'}
+  default {'Consulte Código de Saída e Resultado'}
+ }
+ $done+=[PSCustomObject]@{Pacote=[string]$id;CodigoSaida=$code;StatusDescricao=$desc;Escopo='machine';ReinicioNecessario=($code -eq 3010);Resultado=$message}
 }
 [PSCustomObject]@{Computador=$env:COMPUTERNAME;Escopo='machine';Desinstalacoes=$done;Observacao='Remove instalações por máquina. Instalações individuais em outros perfis permanecem; não executa como outros usuários nem apaga seus arquivos.'}
 '''

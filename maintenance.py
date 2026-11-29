@@ -123,7 +123,7 @@ $ErrorActionPreference='Stop'
 $cfg=$json | ConvertFrom-Json
 $name=[string]$cfg.printer
 $p=Get-Printer -Name $name -ErrorAction Stop
-if(($p.Name -notmatch 'Zebra|ZT\d|ZD\d|GK\d|GX\d|GC\d') -and ($p.DriverName -notmatch 'Zebra|ZDesigner')){
+if(($p.Name -notmatch 'Zebra|ZT\d|ZD\d|ZQ\d|ZM\d|GK\d|GX\d|GC\d|LP\s?28|TLP\s?28|105SL|Xi\d') -and ($p.DriverName -notmatch 'Zebra|ZDesigner')){
  throw 'A impressora selecionada não foi reconhecida como Zebra. Confira o nome e o driver.'
 }
 $port=Get-PrinterPort -Name $p.PortName -ErrorAction SilentlyContinue
@@ -143,6 +143,7 @@ try{
   Select-Object -First 16 PropertyName,@{N='Valor';E={[string]$_.Value}})
 }catch{}
 $addr=[string]$port.PrinterHostAddress
+if(-not $addr -and $p.PortName -match '^IP_(\d{1,3}(?:\.\d{1,3}){3})$'){ $addr=$matches[1] }
 $portNumber=9100
 if($port.PortNumber -and [int]$port.PortNumber -gt 0){$portNumber=[int]$port.PortNumber}
 $tcp='Não aplicável: USB/porta local ou IP ausente'
@@ -171,13 +172,13 @@ PINPAD_PS = r'''param($json)
 $ErrorActionPreference='Stop'
 # Somente inventário PnP e serviços Windows. Nenhum comando é enviado ao PINPAD.
 $entities=@(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object {
- $_.Name -match 'PIN\s*PAD|PINPAD|Ingenico|Verifone|Gertec|PAX|Stone|USB Serial|Serial Port|COM[0-9]+|Elgin'
+ $_.Name -match 'PIN\s*PAD|PINPAD|Ingenico|Verifone|Gertec|PAX|Stone|GetNet|Cielo|USB Serial|Serial Port|COM[0-9]+|Elgin|Prolific|FTDI|CP210|USB-SERIAL'
 } | Select-Object -First 35 @{N='Dispositivo';E={$_.Name}},Manufacturer,Status,Service)
 $ports=@(Get-CimInstance Win32_SerialPort -ErrorAction SilentlyContinue |
  Select-Object -First 30 DeviceID,Name,Status,ProviderType)
 $services=@(Get-Service -ErrorAction Stop | Where-Object {
- $_.Name -match 'TEF|SiTef|PayGo|PinPad|CliSiTef|VSPague|V-Pague|Cielo|Gertec|Stone' -or
- $_.DisplayName -match 'TEF|SiTef|PayGo|PinPad|CliSiTef|VSPague|V-Pague|Cielo|Gertec|Stone'
+ $_.Name -match 'TEF|SiTef|PayGo|PinPad|CliSiTef|VSPague|V-Pague|Cielo|Gertec|Stone|GetNet|Scope|D-TEF|DTEF|SoftwareExpress|Cappta|Elgin' -or
+ $_.DisplayName -match 'TEF|SiTef|PayGo|PinPad|CliSiTef|VSPague|V-Pague|Cielo|Gertec|Stone|GetNet|Scope|D-TEF|DTEF|SoftwareExpress|Cappta|Elgin'
 } | Select-Object -First 25 Name,DisplayName,@{N='Status';E={$_.Status.ToString()}})
 [PSCustomObject]@{
  Computador=$env:COMPUTERNAME; Dispositivos=$entities; PortasCOM=$ports
@@ -193,8 +194,8 @@ $cfg=$json | ConvertFrom-Json
 $name=[string]$cfg.service
 if($name -notmatch '^[a-zA-Z0-9_.-]{1,120}$'){ throw 'Nome de serviço inválido.' }
 $s=Get-Service -Name $name -ErrorAction Stop
-if(($s.Name -notmatch 'TEF|SiTef|PayGo|PinPad|CliSiTef|VSPague|V-Pague|Cielo|Gertec|Stone') -and
-   ($s.DisplayName -notmatch 'TEF|SiTef|PayGo|PinPad|CliSiTef|VSPague|V-Pague|Cielo|Gertec|Stone')){
+if(($s.Name -notmatch 'TEF|SiTef|PayGo|PinPad|CliSiTef|VSPague|V-Pague|Cielo|Gertec|Stone|GetNet|Scope|D-TEF|DTEF|SoftwareExpress|Cappta|Elgin') -and
+   ($s.DisplayName -notmatch 'TEF|SiTef|PayGo|PinPad|CliSiTef|VSPague|V-Pague|Cielo|Gertec|Stone|GetNet|Scope|D-TEF|DTEF|SoftwareExpress|Cappta|Elgin')){
  throw 'Serviço não identificado como middleware de pagamentos; ação bloqueada.'
 }
 if($s.Status -eq 'Running'){
@@ -235,8 +236,8 @@ $drive=$env:SystemDrive
 $volume=Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$drive'" -ErrorAction Stop
 $devices=@(Get-CimInstance Win32_DiskDrive -ErrorAction SilentlyContinue |
  Select-Object -First 8 Model,MediaType,InterfaceType,Status,Size,DeviceID)
-$physical=@(Get-PhysicalDisk -ErrorAction SilentlyContinue |
- Select-Object -First 12 FriendlyName,MediaType,HealthStatus,OperationalStatus)
+$rawPhysical=@(Get-PhysicalDisk -ErrorAction SilentlyContinue | Select-Object -First 12)
+$physical=@($rawPhysical | Select-Object FriendlyName,@{N='MediaType';E={[string]$_.MediaType}},@{N='HealthStatus';E={[string]$_.HealthStatus}},@{N='OperationalStatus';E={[string]$_.OperationalStatus}})
 $sample=@(Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -ErrorAction SilentlyContinue |
  Where-Object {$_.Name -ne '_Total'} | Select-Object -First 12 Name,PercentIdleTime,
  AvgDiskQueueLength,DiskBytesPersec,AvgDisksecPerTransfer)
@@ -282,7 +283,7 @@ $percentFree=if([double]$volume.Size -gt 0){[math]::Round(100*[double]$volume.Fr
 $alerts=New-Object System.Collections.Generic.List[string]
 if($percentFree -lt 15){$alerts.Add('Pouco espaço na unidade do sistema. Verifique limpeza de temporários e consumo real antes de agir.')}
 if($events.Count -gt 0){$alerts.Add('Foram encontrados eventos de armazenamento/NTFS: priorize backup e diagnóstico do hardware; não faça reparos pesados às cegas.')}
-if(@($physical | Where-Object {$_.HealthStatus -and $_.HealthStatus -ne 'Healthy'}).Count -gt 0){
+if(@($rawPhysical | Where-Object {$_.HealthStatus -and [string]$_.HealthStatus -ne 'Healthy'}).Count -gt 0){
  $alerts.Add('O subsistema de armazenamento indicou estado diferente de Healthy. Encaminhe para avaliação e backup.')
 }
 if(@($util | Where-Object {$_.OcupacaoEstimadaPct -ge 95}).Count -gt 0){
@@ -323,28 +324,46 @@ $s=Get-Service -Name $service -ErrorAction Stop
 
 DISM_CHECK_PS = r'''param($json)
 $ErrorActionPreference='Stop'
-$lines=@(& dism.exe /Online /Cleanup-Image /CheckHealth 2>&1 | Out-String)
-$exit=$LASTEXITCODE
+$prevEAP=$ErrorActionPreference; $ErrorActionPreference='Continue'
+try{
+ $rawLines=@(& dism.exe /Online /Cleanup-Image /CheckHealth 2>&1 | ForEach-Object { "$_" })
+ $exit=$LASTEXITCODE
+}finally{
+ $ErrorActionPreference=$prevEAP
+}
+$txt=(@($rawLines | ForEach-Object { ($_ -split "`r")[-1].Trim() } | Where-Object { $_ }) -join "`n").Trim()
 [PSCustomObject]@{Ferramenta='DISM CheckHealth';Codigo=$exit;
- Resumo=($lines -join "`n").Trim().Substring(0,[math]::Min(2200,(($lines -join "`n").Trim()).Length));
+ Resumo=$txt.Substring(0,[math]::Min(2200,$txt.Length));
  Aviso='CheckHealth é diagnóstico rápido; não executa RestoreHealth. Se houver corrupção, aplicar reparação por mudança aprovada.'}'''
 
 DISK_SCAN_PS = r'''param($json)
 $ErrorActionPreference='Stop'
 $vol=$env:SystemDrive
 # /scan é uma verificação online, sem marcar uma correção offline forçada.
-$out=(& chkdsk.exe $vol /scan 2>&1 | Out-String)
-$code=$LASTEXITCODE
+$prevEAP=$ErrorActionPreference; $ErrorActionPreference='Continue'
+try{
+ $rawLines=@(& chkdsk.exe $vol /scan 2>&1 | ForEach-Object { "$_" })
+ $code=$LASTEXITCODE
+}finally{
+ $ErrorActionPreference=$prevEAP
+}
+$txt=(@($rawLines | ForEach-Object { ($_ -split "`r")[-1].Trim() } | Where-Object { $_ }) -join "`n").Trim()
 [PSCustomObject]@{Unidade=$vol;Codigo=$code;
- Resumo=$out.Trim().Substring(0,[math]::Min(2600,$out.Trim().Length));
+ Resumo=$txt.Substring(0,[math]::Min(2600,$txt.Length));
  Aviso='A verificação pode elevar muito o I/O. Não executar em unidade com sinais de falha física sem backup e avaliação.'}'''
 
 SFC_SCAN_PS = r'''param($json)
 $ErrorActionPreference='Stop'
-$out=(& sfc.exe /scannow 2>&1 | Out-String)
-$code=$LASTEXITCODE
+$prevEAP=$ErrorActionPreference; $ErrorActionPreference='Continue'
+try{
+ $rawLines=@(& sfc.exe /scannow 2>&1 | ForEach-Object { ("$_" -replace '\x00','') })
+ $code=$LASTEXITCODE
+}finally{
+ $ErrorActionPreference=$prevEAP
+}
+$txt=(@($rawLines | ForEach-Object { ($_ -split "`r")[-1].Trim() } | Where-Object { $_ }) -join "`n").Trim()
 [PSCustomObject]@{Ferramenta='SFC scannow';Codigo=$code;
- Resumo=$out.Trim().Substring(0,[math]::Min(2600,$out.Trim().Length));
+ Resumo=$txt.Substring(0,[math]::Min(2600,$txt.Length));
  Aviso='Verificação e reparo de arquivos de sistema; aguarde término e reavalie desempenho. Não conserta defeito físico.'}'''
 
 
@@ -471,7 +490,7 @@ UPDATE_STATUS_PS = r'''param($json)
 $ErrorActionPreference='Stop'
 $os=Get-CimInstance Win32_OperatingSystem
 $last=@(Get-HotFix -ErrorAction SilentlyContinue | Sort-Object InstalledOn -Descending |
- Select-Object -First 12 HotFixID,Description,InstalledOn)
+ Select-Object -First 12 HotFixID,Description,@{N='InstalledOn';E={if($_.InstalledOn){$_.InstalledOn.ToString('yyyy-MM-dd')}else{''}}})
 $pending = [PSCustomObject]@{
  CBS = Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'
  Update = Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'
@@ -496,7 +515,7 @@ $nic=@(Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.
  Select-Object -First 12 InterfaceAlias,@{N='IPv4';E={@($_.IPv4Address.IPAddress)}},
  @{N='Gateway';E={@($_.IPv4DefaultGateway.NextHop)}},
  @{N='DNS';E={@($_.DNSServer.ServerAddresses)}})
-$tcp=@(Get-NetAdapter -ErrorAction SilentlyContinue | Select-Object -First 20 Name,Status,LinkSpeed)
+$tcp=@(Get-NetAdapter -ErrorAction SilentlyContinue | Select-Object -First 20 Name,@{N='Status';E={[string]$_.Status}},LinkSpeed)
 [PSCustomObject]@{Computador=$env:COMPUTERNAME;Rede=$nic;Adaptadores=$tcp
  Aviso='Diagnóstico de leitura. Não redefine TCP/IP, não altera DNS, proxy, VPN ou drivers.'}'''
 
@@ -508,8 +527,14 @@ Clear-DnsClientCache -ErrorAction Stop
 
 DISM_REPAIR_PS = r'''param($json)
 $ErrorActionPreference='Stop'
-$out=(& dism.exe /Online /Cleanup-Image /RestoreHealth 2>&1 | Out-String)
-$code=$LASTEXITCODE
+$prevEAP=$ErrorActionPreference; $ErrorActionPreference='Continue'
+try{
+ $rawLines=@(& dism.exe /Online /Cleanup-Image /RestoreHealth 2>&1 | ForEach-Object { "$_" })
+ $code=$LASTEXITCODE
+}finally{
+ $ErrorActionPreference=$prevEAP
+}
+$txt=(@($rawLines | ForEach-Object { ($_ -split "`r")[-1].Trim() } | Where-Object { $_ }) -join "`n").Trim()
 [PSCustomObject]@{Ferramenta='DISM RestoreHealth';Codigo=$code;
- Resumo=$out.Trim().Substring(0,[math]::Min(2600,$out.Trim().Length));
+ Resumo=$txt.Substring(0,[math]::Min(2600,$txt.Length));
  Aviso='Reparo dos componentes do Windows. Pode consumir CPU/I-O e depender de fonte corporativa de atualização; executar apenas em janela aprovada.'}'''

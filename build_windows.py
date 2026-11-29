@@ -15,6 +15,21 @@ VERSION = '1.3.2'
 BIN = 'FleuryTIControlCenter.exe'
 NAME = 'FleuryTIControlCenter'
 OUT = ROOT / 'entrega_windows'
+SOURCE_FILES = (
+    'app.py',
+    'maintenance.py',
+    'software_catalog.py',
+    'software_jobs.py',
+    'admin_scripts.py',
+    'integrations.py',
+    'device_discovery.py',
+    'insights.py',
+    'video_insights.py',
+    'INICIAR_FLEURY_TI.bat',
+    'EXECUTAR_PORTATIL_COM_PYTHON.cmd',
+    '.env.example',
+    'LEIA_PRIMEIRO.txt',
+)
 
 
 def run(args):
@@ -40,7 +55,40 @@ def hashfile(p):
     return h.hexdigest()
 
 
+def build_source_only(out_dir=OUT):
+    """Gera pasta e ZIP enxutos apenas com código-fonte legível (sem .exe, .git ou dados locais)."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    bundle = out_dir / f'Fleury_TI_Fonte_Portatil_v{VERSION}'
+    if bundle.exists():
+        if bundle.resolve().parent != out_dir.resolve() or bundle.is_symlink():
+            raise SystemExit('Diretório portátil fora da pasta de entrega. Operação cancelada.')
+        shutil.rmtree(bundle)
+    bundle.mkdir()
+    for rel in SOURCE_FILES:
+        src = ROOT / rel
+        if src.is_file():
+            shutil.copy2(src, bundle / rel)
+    static_dst = bundle / 'static'
+    shutil.copytree(ROOT / 'static', static_dst)
+    (bundle / 'data').mkdir(exist_ok=True)
+    archive = out_dir / f'Fleury_TI_Fonte_Portatil_v{VERSION}.zip'
+    with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        for f in sorted(bundle.rglob('*')):
+            if f.is_file():
+                z.write(f, f.relative_to(out_dir))
+    checksum = f'{hashfile(archive)}  {archive.name}'
+    (out_dir / 'SHA256_FONTE.txt').write_text(checksum + '\n', encoding='utf-8')
+    print('FONTE PORTÁTIL GERADA:', bundle)
+    print('ZIP FONTE GERADO:', archive)
+    print(checksum)
+    return bundle, archive
+
+
 def main():
+    if '--source-only' in sys.argv:
+        build_source_only()
+        return
     if sys.platform != 'win32':
         raise SystemExit('A compilação de .exe para Windows requer executar este script em Windows 10/11 x64.')
     if '--require-installer' in sys.argv and not inno_compiler():

@@ -1,4 +1,5 @@
 """Descoberta limitada a segmentos privados autorizados; sem autenticação ou mudanças."""
+from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import socket
 
@@ -14,14 +15,17 @@ def classify(ports):
     return 'unknown', 'Tipo não confirmado; classifique após verificar o equipamento.'
 
 
+def _check_port(target, port):
+    try:
+        with socket.create_connection((target, port), timeout=0.5):
+            return port
+    except OSError:
+        return None
+
+
 def probe(target, ping):
-    opened = []
-    for port in PORTS:
-        try:
-            with socket.create_connection((target, port), timeout=0.5):
-                opened.append(port)
-        except OSError:
-            continue
+    with ThreadPoolExecutor(max_workers=len(PORTS)) as pool:
+        opened = [port for port in pool.map(lambda p: _check_port(target, p), PORTS) if port is not None]
     alive = bool(opened) or ping(target)
     kind, evidence = classify(opened)
     return {'alive': alive, 'device_type': kind, 'evidence': evidence,

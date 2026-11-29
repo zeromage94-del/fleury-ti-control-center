@@ -21,8 +21,13 @@ def main():
         import app
         folder = app.DATA / 'logs'
         folder.mkdir(parents=True, exist_ok=True)
+        log_file = folder / 'runtime.log'
+        if log_file.is_file() and log_file.stat().st_size > 5 * 1024 * 1024:
+            backup = folder / 'runtime.prev.log'
+            backup.unlink(missing_ok=True)
+            log_file.replace(backup)
         # UTF-8 é necessário para eventos/acentos portugueses no Windows.
-        log = (folder / 'runtime.log').open('a', encoding='utf-8', buffering=1)
+        log = log_file.open('a', encoding='utf-8', buffering=1)
         sys.stdout = log
         sys.stderr = log
         app.main()

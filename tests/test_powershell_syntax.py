@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import maintenance
 import software_catalog
@@ -21,6 +22,13 @@ class PowerShellSyntax(unittest.TestCase):
                             if k.endswith('_PS') and isinstance(v,str)})
         scripts.update({'admin.'+x['key']:admin_scripts.body(x['key']) for x in admin_scripts.catalog()})
         scripts.update({'console.'+k:v for k,v in video_insights.SAFE_QUERIES.items()})
+        import app
+        with patch.object(app, 'validate_target', return_value='PC-TESTE'), \
+             patch.object(app, 'rows', return_value=[{'device_type':'computer','name':'PC-TESTE'}]), \
+             patch.object(app, 'ps_json', side_effect=lambda s, *a, **kw: s):
+            scripts['app.remote_script.noarg'] = app.remote_script('PC-TESTE', 'Get-Date')
+            scripts['app.remote_script.witharg'] = app.remote_script('PC-TESTE', 'param($json)\n$json', argument='{"days":14}')
+            scripts['app.restart_machine'] = app.restart_machine('PC-TESTE')
         with tempfile.TemporaryDirectory() as folder:
             source=Path(folder)/'scripts.json'
             source.write_text(json.dumps(scripts),encoding='utf-8')

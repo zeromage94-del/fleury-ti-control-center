@@ -30,9 +30,11 @@ render=function(){
 const previousRefresh=refresh;
 refresh=async function(quiet=false) {
  if (quiet && document.activeElement?.closest?.('#asset-form')) return;
- await previousRefresh(quiet);
- try {S.analytics=await request('analytics'); render();}
- catch(e) {if(!quiet) toast('Indicadores indisponíveis: '+e.message,true);}
+ await Promise.all([
+  previousRefresh(quiet),
+  request('analytics').then(d=>{S.analytics=d;}).catch(e=>{if(!quiet) toast('Indicadores indisponíveis: '+e.message,true);})
+ ]);
+ if (S.page==='dashboard') render();
 };
 const previousActions=actions;
 actions=function(){
@@ -91,7 +93,7 @@ function maintenancePage(){
  ${S.zplRest?`<div class="note blue">${S.zplRest.Quantidade} impressora(s) cadastrada(s) no zpl-rest.</div>${zplList.length?`<div class="table-scroll"><table><thead><tr><th>Nome</th><th>Endereço</th><th>Densidade</th></tr></thead><tbody>${zplList.map(x=>`<tr><td>${esc(x.Nome)}</td><td>${esc(x.Endereco)}</td><td>${esc(x.Densidade)}</td></tr>`).join('')}</tbody></table></div>`:empty('Nenhuma impressora retornada.','printer')}`:'<p class="hint">Defina FLEURY_ZPL_REST_URL no ambiente para habilitar a consulta.</p>'}
  <div class="note red">Uso em laboratório: não carregue etiquetas reais de pacientes no preview externo Labelary, nem instale zpl-rest na rede sem avaliação de segurança. A consulta não faz calibração ou reset de Zebra.</div>
  </div>`);
- const restorePanel=panel('Pontos de restauração do Windows','history',`<div class="panel-body">
+ const restorePanel=panel('Pontos de restauração do Windows','clock',`<div class="panel-body">
  <p class="hint">Crie uma recuperação antes de alterações no Windows; consulte os pontos existentes. Exclua individualmente apenas os antigos (14+ dias), preservando o mais recente e exigindo outro ponto com menos de 7 dias.</p>
  <div class="tool-buttons"><button class="btn primary" data-act="restore-create">${ico('check')} Criar ponto de restauração</button><button class="btn" data-act="restore-list">${ico('refresh')} Listar / atualizar pontos</button></div>
  ${restoration?`<div class="note blue">${points.length} ponto(s) listado(s) nesta máquina.</div>${points.length?`<div class="table-scroll"><table><thead><tr><th>Nº</th><th>Data</th><th>Descrição</th><th>Idade</th><th>Ação</th></tr></thead><tbody>${points.map(x=>`<tr><td>${esc(x.Numero)}</td><td>${esc(x.CriadoEm)}</td><td>${esc(x.Descricao)}</td><td>${esc(x.IdadeDias)} dias</td><td>${x.MaisRecente?'Protegido':Number(x.IdadeDias)>=14?`<button class="btn sm danger" data-act="restore-delete" data-sequence="${esc(x.Numero)}">Excluir antigo</button>`:'Preservado'}</td></tr>`).join('')}</tbody></table></div>`:empty('Sem pontos cadastrados ou disponíveis. Verifique a Proteção do Sistema do Windows.','info')}`:'<p class="hint">Selecione uma máquina e clique em Listar / atualizar pontos.</p>'}
@@ -102,7 +104,7 @@ function maintenancePage(){
  <div class="maintenance-grid">
  ${panel('Desempenho e HD em 100%','monitor',`<div class="panel-body"><p class="hint">Mede I/O, verifica espaço, tipo/saúde do disco, eventos e serviços. Se houver erros de armazenamento, priorize backup e manutenção física.</p><div class="tool-buttons"><button class="btn primary" data-act="diagnostic" data-type="disk-100">Diagnosticar disco 100%</button><button class="btn" data-act="diagnostic" data-type="performance">CPU, RAM e perfis</button><button class="btn" data-act="disk-tool" data-tool="dism-check">DISM CheckHealth</button><button class="btn" data-act="disk-tool" data-tool="dism-repair">DISM RestoreHealth</button><button class="btn" data-act="disk-tool" data-tool="chkdsk-scan">CHKDSK /scan</button><button class="btn" data-act="disk-tool" data-tool="sfc-scan">SFC /scannow</button></div><hr class="thin-divider"/><h3>Testes pontuais de serviços</h3><div class="tool-buttons"><button class="btn" data-act="disk-service" data-service="SysMain">Reiniciar SysMain</button><button class="btn" data-act="disk-service" data-service="WSearch">Reiniciar Windows Search</button></div><p class="hint">Os serviços não são desabilitados de modo permanente.</p></div>`)}
  ${panel('Limpeza segura de temporários','refresh',`<div class="panel-body"><p class="hint">Limpeza direta, sem simulação, dos arquivos .tmp/.temp com 7 dias ou mais em C:\\Windows\\Temp e TEMP de todos os perfis. Não exclui imagens, documentos, logs, programas ou dados de etiquetas/TEF. Arquivos em uso são ignorados.</p><div class="toolbar-group"><label><span class="field-label">Arquivos com pelo menos</span><select id="cleanup-days" class="select">${[7,14,30,60,90].map(d=>`<option value="${d}" ${d===S.quickDays?'selected':''}>${d} dias</option>`).join('')}</select></label><button class="btn primary" data-act="quick-optimize">Otimização rápida</button><button class="btn" data-act="cleanup-run">Limpar temporários agora</button></div><div class="note">Confirmação do técnico e registro de auditoria obrigatórios. Nenhuma mudança em antivírus, política de segurança ou inicialização. Nenhuma limpeza garante corrigir um HD em 100%.</div></div>`)}
- ${panel('Impressoras Zebra','printer',`<div class="panel-body"><p class="hint">Identifica modelo pelo driver/nome, porta/IP, estado da fila, Spooler e teste TCP da porta de impressão. A calibração da etiqueta depende do modelo, mídia e driver.</p><label><span class="field-label">Nome exato da impressora instalada</span><input class="field" id="zebra-name" placeholder="Ex.: ZDesigner ZD421-203dpi ZPL"></label><div class="tool-buttons"><button class="btn primary" data-act="diagnostic" data-type="zebra">Diagnóstico Zebra</button><button class="btn" data-act="printers-list">Listar impressoras</button><button class="btn" data-act="printer-page">Abrir filas de impressão</button></div></div>`)}
+ ${panel('Impressoras Zebra','printer',`<div class="panel-body"><p class="hint">Identifica modelo pelo driver/nome, porta/IP, estado da fila, Spooler e teste TCP da porta de impressão. A calibração da etiqueta depende do modelo, mídia e driver.</p><label><span class="field-label">Nome exato da impressora instalada</span><input class="field" id="zebra-name" list="zebra-printer-list" placeholder="Ex.: ZDesigner ZD421-203dpi ZPL"></label><datalist id="zebra-printer-list">${(S.printers?.target===m?.target&&Array.isArray(S.printers?.data)?S.printers.data:[]).map(p=>`<option value="${esc(p.Name)}">`).join('')}</datalist><div class="tool-buttons"><button class="btn primary" data-act="diagnostic" data-type="zebra">Diagnóstico Zebra</button><button class="btn" data-act="printers-list">Listar impressoras</button><button class="btn" data-act="printer-page">Abrir filas de impressão</button></div></div>`)}
  ${panel('PINPAD / TEF','shield',`<div class="panel-body"><p class="hint">Consulta portas COM, dispositivos USB/serial e serviços TEF conhecidos. Não acessa dados de cartão, transações nem chaves de pagamento.</p><div class="tool-buttons"><button class="btn primary" data-act="diagnostic" data-type="pinpad">Diagnóstico PINPAD</button></div><div class="thin-divider"></div><label><span class="field-label">Nome técnico do serviço TEF encontrado</span><input class="field" id="tef-service-name" placeholder="Serviço validado no diagnóstico"></label><div class="tool-buttons"><button class="btn danger" data-act="tef-service">Reiniciar middleware TEF</button></div><div class="note red">Nunca reinicie o TEF durante uma transação. Verifique com o operador e fornecedor antes de agir.</div></div>`)}
  </div><div class="section-gap">${zplRestPanel}</div><div class="section-gap">${restorePanel}</div><div class="section-gap">${diagnosticPanel}</div>`;
 }
@@ -133,11 +135,11 @@ async function diagnosticsCall(type,target){
 act=async function(action,data={}){
  if(action==='asset-page')return switchPage('assets');
  if(action==='maintenance-page')return switchPage('maintenance');
- if(action==='asset-load'){const m=currentMachine();if(!m)return;return busyCall(()=>loadAsset(m.target),'Ficha carregada.');}
+ if(action==='asset-load'){const m=currentMachine();if(!m)return;return localCall(()=>loadAsset(m.target),'Ficha carregada.');}
  if(action==='asset-photo'){const input=document.querySelector('#asset-file');if(input){input.value='';input.click();}return;}
  if(action==='asset-delete'){
   const m=currentMachine();if(!m)return;
-  return showModal({title:'Excluir foto de patrimônio?',desc:'A exclusão remove permanentemente esta imagem da base local.',danger:true,actionText:'Excluir foto',onConfirm:async()=>{
+  return showModal({title:'Excluir foto de patrimônio?',local:true,desc:'A exclusão remove permanentemente esta imagem da base local.',danger:true,actionText:'Excluir foto',onConfirm:async()=>{
    await request('assets/delete-image',{target:m.target,id:Number(data.id),confirm:true});
    const url=assetBlobURLs.get(Number(data.id));if(url)URL.revokeObjectURL(url);
    assetBlobURLs.delete(Number(data.id));await loadAsset(m.target);toast('Imagem excluída.');
@@ -219,17 +221,18 @@ act=async function(action,data={}){
 };
 main.addEventListener('change',e=>{
  if(['asset-picker','maintenance-picker'].includes(e.target.id)){
-  S.selected=e.target.value||null;S.inventory=null;S.diagnostics=null;S.cleanupPreview=null;S.restorePoints=null;render();
+  if(typeof setActiveTarget==='function'){setActiveTarget(e.target.value);}else{S.selected=e.target.value||null;S.inventory=null;S.diagnostics=null;S.cleanupPreview=null;S.restorePoints=null;S.printers=null;render();}
  }
+ if(e.target.id==='cleanup-days'){S.quickDays=Number(e.target.value)||14;}
  if(e.target.classList.contains('category-select')){
   const ident=Number(e.target.dataset.id),category=e.target.value;
-  busyCall(async()=>{await request('tickets/category',{id:ident,category});await refresh();toast('Categoria atualizada.');},'');
+  localCall(async()=>{await request('tickets/category',{id:ident,category});await refresh();toast('Categoria atualizada.');},'');
  }
  if(e.target.id==='asset-file'){
   const file=e.target.files?.[0];if(!file)return;
   const m=currentMachine();if(!m)return;
   if(file.size>1024*1024){toast('Máximo de 1 MB por imagem.',true);return;}
-  busyCall(async()=>{
+  localCall(async()=>{
    const raw=await new Promise((resolve,reject)=>{const fr=new FileReader();fr.onload=()=>resolve(fr.result);fr.onerror=()=>reject(Error('Não foi possível ler imagem'));fr.readAsDataURL(file);});
    const base=String(raw).split(',')[1];
    await request('assets/upload',{target:m.target,name:file.name,data:base});
@@ -241,7 +244,7 @@ main.addEventListener('submit',e=>{
  if(e.target.id!=='asset-form')return;
  e.preventDefault();const target=S.selected;
  const data=Object.fromEntries(new FormData(e.target).entries());
- busyCall(async()=>{await request('assets/update',{target,...data});await loadAsset(target);toast('Inventário atualizado.');},'');
+ localCall(async()=>{await request('assets/update',{target,...data});await loadAsset(target);toast('Inventário atualizado.');},'');
 });
 const priorModal=showModal;
 showModal=function(args){
@@ -250,11 +253,9 @@ showModal=function(args){
  }
  return priorModal(args);
 };
-// O primeiro refresh do módulo básico pode ocorrer antes deste complemento carregar.
-refresh(true);
 
 const previousSettings=settings;
-settings=function(){return previousSettings().replace('MVP 0.1','MVP 0.7').replace('Para sincronização automática via API, será necessário configurar um conector específico do software de chamados utilizado.', 'Zammad: configure HTTPS e token de API para sincronização somente leitura. Outras plataformas exigem integração específica.');};
+settings=function(){return previousSettings();};
 
 
 /* v0.6: ações rápidas diretamente ao selecionar uma máquina da rede */
@@ -325,7 +326,7 @@ function machines(){
 // Aciona a mesma seleção da lista de máquinas e da caixa de ferramentas.
 main.addEventListener('change',e=>{
  if(e.target.id==='quick-machine-picker'){
-  S.selected=e.target.value||null;S.inventory=null;S.diagnostics=null;S.cleanupPreview=null;S.restorePoints=null;S.printers=null;render();
+  if(typeof setActiveTarget==='function'){setActiveTarget(e.target.value);}else{S.selected=e.target.value||null;S.inventory=null;S.diagnostics=null;S.cleanupPreview=null;S.restorePoints=null;S.printers=null;render();}
  }
  if(e.target.id==='quick-cleanup-days')S.quickDays=Number(e.target.value)||14;
 });

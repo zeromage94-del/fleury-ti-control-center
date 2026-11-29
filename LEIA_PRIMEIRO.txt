@@ -7,7 +7,7 @@ FORMATO PORTATIL COMPILADO NO WINDOWS
 - Os dados e imagens ficam na subpasta data e sao preservados ao substituir o aplicativo.
 
 FORMATO INSTALADOR COMPILADO NO WINDOWS
-- Execute Fleury_TI_Instalador_v1.2_Windows_x64.exe (requer permissao para instalar).
+- Execute Fleury_TI_Instalador_v1.3.2_Windows_x64.exe (requer permissao para instalar).
 - Atalho no menu Iniciar e opcional na area de trabalho; desinstalacao via Windows.
 - Banco/fotos ficam em %LOCALAPPDATA%\FleuryTIControlCenter\data e permanecem apos a desinstalacao.
 

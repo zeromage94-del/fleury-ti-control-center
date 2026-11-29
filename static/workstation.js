@@ -147,7 +147,8 @@ act=async function(action,data={}){
 
 main.addEventListener('change',e=>{
  if(e.target.id==='software-picker'){
-  S.selected=e.target.value||null;S.inventory=null;S.diagnostics=null;S.restorePoints=null;render();return;
+  if(typeof setActiveTarget==='function'){setActiveTarget(e.target.value);}else{S.selected=e.target.value||null;S.inventory=null;S.diagnostics=null;S.restorePoints=null;S.printers=null;S.softwareResult=null;render();}
+  return;
  }
  if(e.target.matches('[data-software-key]')){
   const key=e.target.dataset.softwareKey;

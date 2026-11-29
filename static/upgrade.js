@@ -12,6 +12,7 @@ function syncGlobalTarget(){
 function setActiveTarget(target){
  S.selected=S.machines.some(m=>m.target===target)?target:null;
  S.inventory=null;S.diagnostics=null;S.restorePoints=null;S.printers=null;S.cleanupPreview=null;
+ S.softwareResult=null;S.remoteConsoleResult=null;S.adminScriptResult=null;
  hideMachinePopup();render();
 }
 const globalTargetSelect=document.querySelector('#global-machine-picker');

@@ -27,7 +27,7 @@ Cadastre e selecione a máquina no topo. Ações remotas usam a identidade Windo
 - Consultas de contas, Defender, firewall, eventos, boot e Windows Backup, além de inventário/rede/apps existentes.
 - Atendimentos, patrimônio, indicadores e auditoria local.
 
-Configuração e limites: [docs/INTEGRACOES.md](docs/INTEGRACOES.md). Configure as variáveis de `.env.example` no ambiente da estação; esse arquivo não é carregado automaticamente. Nunca envie tokens ao GitHub.
+Configuração e limites: [docs/INTEGRACOES.md](docs/INTEGRACOES.md). Configure as variáveis de `.env.example` no ambiente da estação ou em `data/.env` (fora do repositório). Nunca envie tokens ao GitHub.
 
 ## Build Windows
 
@@ -37,6 +37,8 @@ O build instala o PyInstaller fixado em `requirements-build.txt` num ambiente is
 - ZIP portátil com EXE, `_internal/` e marcador `PORTABLE_MODE`;
 - instalador EXE Inno Setup;
 - `SHA256.txt`.
+
+Para ambientes autorizados que já possuem Python 3.10+ instalado e preferem apenas scripts legíveis (sem gerar `.exe` não assinado), execute `python build_windows.py --source-only` para criar a pasta e o ZIP enxutos `Fleury_TI_Fonte_Portatil_v1.3.2` em `entrega_windows/`.
 
 O portátil precisa da pasta completa. Dados portáteis ficam ao lado do EXE em `data/`; a instalação usa `%LOCALAPPDATA%/FleuryTIControlCenter/data`. A desinstalação preserva esses dados. Binários não são assinados automaticamente.
 

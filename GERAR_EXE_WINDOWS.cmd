@@ -3,7 +3,7 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 echo ===========================================================
-echo   GERADOR WINDOWS - FLEURY TI CONTROL CENTER v1.2
+echo   GERADOR WINDOWS - FLEURY TI CONTROL CENTER v1.3.2
 echo ===========================================================
 echo.
 echo Requer Windows 10/11 x64, Python 3.10+ para COMPILAR.

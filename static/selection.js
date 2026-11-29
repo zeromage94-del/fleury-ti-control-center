@@ -52,6 +52,7 @@ function showMachinePopup(target,xy){
 main.addEventListener('click',e=>{
  const row=e.target.closest('[data-machine-row]');
  if(!row)return;
+ if(e.target.closest('select, input, a, button:not([data-machine-arrow])'))return;
  e.stopImmediatePropagation();
  const rect=(e.target.closest('[data-machine-arrow]')||row).getBoundingClientRect();
  showMachinePopup(row.dataset.machineRow,{x:rect.right,y:rect.top});
@@ -73,7 +74,7 @@ document.addEventListener('click',e=>{
 document.addEventListener('keydown',e=>{if(e.key==='Escape')hideMachinePopup();});
 main.addEventListener('change',e=>{
  if(['machine-target-main','dashboard-target-main'].includes(e.target.id)){
-  S.selected=e.target.value||null;S.inventory=null;S.printers=null;S.diagnostics=null;S.restorePoints=null;hideMachinePopup();render();
+  if(typeof setActiveTarget==='function'){setActiveTarget(e.target.value);}else{S.selected=e.target.value||null;S.inventory=null;S.printers=null;S.diagnostics=null;S.restorePoints=null;hideMachinePopup();render();}
  }
 });
 // Don't destroy selectors under the cursor during passive refresh.

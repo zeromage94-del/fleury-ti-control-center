@@ -26,6 +26,7 @@ from urllib.parse import parse_qs, urlparse, urlsplit
 import webbrowser
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
+import xml.etree.ElementTree as ET
 import maintenance
 import insights
 import software_catalog
@@ -48,6 +49,8 @@ else:
 DATA.mkdir(parents=True, exist_ok=True)
 IMAGE_DIR = DATA / 'images'
 IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+ENV_PATH = DATA / '.env'
+VERSION = '1.3.2'
 CATEGORIES = ('Lentidão', 'Disco 100%', 'Impressora Zebra', 'PINPAD / TEF', 'Impressão geral', 'Rede', 'Sistema Windows', 'Outros', 'Não classificado')
 DB = DATA / 'fleury_ti.db'
 WIN = os.name == 'nt'
@@ -56,6 +59,38 @@ LOCK = threading.RLock()
 HOST_RE = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9._-]{0,126}$')
 STATUSES = {'Aberto', 'Em andamento', 'Pendente', 'Resolvido'}
 PRIORITIES = {'Baixa', 'Média', 'Alta', 'Crítica'}
+_ENV_KEYS = {'FLEURY_TI_PORT', 'FLEURY_ZPL_REST_URL', 'FLEURY_ZAMMAD_URL',
+             'FLEURY_ZAMMAD_TOKEN', 'FLEURY_WINUTIL_PATH', 'FLEURY_WINUTIL_SHA256'}
+
+
+def load_local_env():
+    """Carrega variáveis FLEURY_* de arquivo .env local, sem sobrescrever o ambiente."""
+    candidates = [ENV_PATH]
+    if not getattr(sys, 'frozen', False):
+        candidates.append(APP / '.env')
+    for env_file in candidates:
+        if not env_file.is_file():
+            continue
+        try:
+            for raw in env_file.read_text('utf-8-sig').splitlines():
+                line = raw.strip()
+                if not line or line.startswith('#') or '=' not in line:
+                    continue
+                key, val = line.split('=', 1)
+                key = key.strip()
+                if key not in _ENV_KEYS:
+                    continue
+                val = val.strip()
+                if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                    val = val[1:-1]
+                if val:
+                    os.environ.setdefault(key, val)
+        except OSError:
+            pass
+        break
+
+
+load_local_env()
 
 
 def now():
@@ -67,7 +102,7 @@ def db():
     c = sqlite3.connect(DB, timeout=20)
     try:
         c.row_factory = sqlite3.Row
-        c.execute('PRAGMA journal_mode=WAL')
+        c.execute('PRAGMA busy_timeout=15000')
         with c:
             yield c
     finally:
@@ -76,6 +111,8 @@ def db():
 
 def initialize():
     with db() as c:
+        c.execute('PRAGMA journal_mode=WAL')
+        c.execute('PRAGMA synchronous=NORMAL')
         c.executescript('''
         CREATE TABLE IF NOT EXISTS machines(
           target TEXT PRIMARY KEY, name TEXT NOT NULL, mac TEXT DEFAULT '',
@@ -157,23 +194,72 @@ def ps_literal(value):
     return "[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + b + "'))"
 
 
-def powershell(script, timeout=28):
+def _decode_clixml_escapes(text):
+    return (text.replace('_x000D__x000A_', '\n')
+                .replace('_x000A_', '\n')
+                .replace('_x000D_', '\n')
+                .replace('_x0009_', '\t'))
+
+
+def _clean_ps_error(raw, target=''):
+    text = (raw or '').strip()
+    if text.startswith('#< CLIXML'):
+        xml_body = text.split('\n', 1)[1] if '\n' in text else ''
+        lines = []
+        try:
+            root = ET.fromstring(xml_body.strip())
+            for elem in root.iter():
+                tag = elem.tag.rsplit('}', 1)[-1]
+                if tag == 'S' and elem.attrib.get('S') in ('Error', 'Warning') and elem.text:
+                    lines.append(_decode_clixml_escapes(elem.text).strip())
+        except ET.ParseError:
+            lines = [re.sub(r'<[^>]+>', ' ', _decode_clixml_escapes(xml_body)).strip()]
+        cleaned = '\n'.join(x for x in lines if x and not x.startswith(('No linha:', 'At line:', '+ '))).strip()
+        if cleaned:
+            text = cleaned
+    lower = text.lower()
+    if any(k in lower for k in ('trustedhosts', 'diferente de kerberos', 'different from kerberos')):
+        hint = (f'WinRM recusou conexão direta ao alvo ({target or "IP"}). Em domínio Active Directory, '
+                'o Kerberos exige hostname/FQDN DNS (ex.: PC-01 ou PC-01.dominio.corp) ou WinRM HTTPS; '
+                'verifique o DNS reverso (PTR) ou cadastre a máquina pelo nome.')
+        return hint + ' — ' + text[:350]
+    if any(k in lower for k in ('access is denied', 'acesso negado', '0x80070005')):
+        return f'Acesso negado em {target or "estação remota"}. Execute o aplicativo com conta de TI administradora na estação destino. — ' + text[:350]
+    if any(k in lower for k in ('winrm cannot complete', 'o winrm não pode concluir', 'não pode processar a solicitação', 'cannot process the request')):
+        return f'Falha de conexão WinRM com {target or "estação remota"}. Confira se o PC está ligado, acessível na rede/VPN e se o serviço WinRM (5985/5986) está liberado pela GPO. — ' + text[:350]
+    return text or 'Falha na execução remota'
+
+
+def _strip_winrm_meta(obj):
+    if isinstance(obj, list):
+        return [_strip_winrm_meta(x) for x in obj]
+    if isinstance(obj, dict):
+        return {k: _strip_winrm_meta(v) for k, v in obj.items()
+                if k not in ('PSComputerName', 'RunspaceId', 'PSShowComputerName')}
+    return obj
+
+
+def powershell(script, timeout=28, target=''):
     if not WIN:
         raise RuntimeError('Esta função requer Windows 10/11 e PowerShell.')
+    preamble = ("$ProgressPreference='SilentlyContinue'; "
+                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+                "$OutputEncoding=[Text.Encoding]::UTF8; ")
+    full_script = preamble + script
     args = ['powershell.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand',
-            base64.b64encode(script.encode('utf-16-le')).decode('ascii')]
+            base64.b64encode(full_script.encode('utf-16-le')).decode('ascii')]
     try:
-        p = subprocess.run(args, capture_output=True, text=True, errors='replace',
+        p = subprocess.run(args, capture_output=True, encoding='utf-8', errors='replace',
                            timeout=timeout, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     except subprocess.TimeoutExpired:
         raise RuntimeError('Tempo esgotado. Verifique conectividade, WinRM e permissões.')
     if p.returncode:
-        raise RuntimeError((p.stderr or p.stdout or 'Falha na execução remota').strip()[:750])
+        raise RuntimeError(_clean_ps_error(p.stderr or p.stdout or 'Falha na execução remota', target)[:750])
     return p.stdout.strip()
 
 
-def ps_json(script, timeout=28):
-    output = powershell('$ErrorActionPreference="Stop"; ' + script, timeout)
+def ps_json(script, timeout=28, target=''):
+    output = powershell('$ErrorActionPreference="Stop"; ' + script, timeout, target=target)
     if not output:
         return []
     try:
@@ -182,15 +268,60 @@ def ps_json(script, timeout=28):
         raise RuntimeError('Resposta inválida do PowerShell: ' + output[:280])
 
 
+def _hostname_hint(target):
+    row = rows('SELECT name FROM machines WHERE target=?', (target,))
+    if not row:
+        return ''
+    name = (row[0].get('name') or '').strip()
+    if name and name != target and HOST_RE.fullmatch(name) and '..' not in name:
+        try:
+            ipaddress.ip_address(name)
+            return ''
+        except ValueError:
+            return name
+    return ''
+
+
 def remote_script(target, body, timeout=28, argument=None):
     validate_target(target, registered=True)
     kind = rows('SELECT device_type FROM machines WHERE target=?', (target,))
     if kind and kind[0]['device_type'] == 'printer':
         raise ValueError('A operação Windows não pode ser executada em impressora. Selecione um computador.')
-    arglist = '-ArgumentList ' + ps_literal(argument) if argument is not None else ''
-    return ps_json('$t=' + ps_literal(target) + '; '
-                   + 'Invoke-Command -ComputerName $t -ScriptBlock { '
-                   + body + ' } ' + arglist + ' -ErrorAction Stop | ConvertTo-Json -Depth 6 -Compress', timeout)
+    hint = _hostname_hint(target)
+    arg_assign = ('$arg=' + ps_literal(argument) + '; ') if argument is not None else ''
+    arg_call = ' $arg' if argument is not None else ''
+    arglist = '-ArgumentList $arg ' if argument is not None else ''
+    script = (
+        '$t=' + ps_literal(target) + '; '
+        + '$hint=' + ps_literal(hint) + '; '
+        + arg_assign
+        + '$localNames=@("localhost","127.0.0.1",$env:COMPUTERNAME); '
+        + 'try{$hn=[System.Net.Dns]::GetHostName(); if($hn){$localNames+=$hn}}catch{}; '
+        + 'try{$fq=([System.Net.Dns]::GetHostEntry("")).HostName; if($fq){$localNames+=$fq}}catch{}; '
+        + '$localIPs=@([System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | '
+        + 'ForEach-Object{$_.GetIPProperties().UnicastAddresses} | '
+        + 'Where-Object{$_.Address.AddressFamily -eq "InterNetwork"} | '
+        + 'ForEach-Object{$_.Address.IPAddressToString}); '
+        + '$isLocal=($localNames -contains $t) -or ($localIPs -contains $t); '
+        + '$sb={ ' + body + ' }; '
+        + 'if($isLocal){ & $sb' + arg_call + ' | ConvertTo-Json -Depth 6 -Compress } '
+        + 'else { '
+        + '$wt=$t; '
+        + 'if($t -match "^\\d{1,3}(\\.\\d{1,3}){3}$"){ '
+        + 'try{$e=[System.Net.Dns]::GetHostEntry($t); if($e -and $e.HostName -and $e.HostName -ne $t){$wt=$e.HostName}}catch{}; '
+        + 'if($wt -eq $t -and $hint){$wt=$hint} '
+        + '}; '
+        + 'try{ Invoke-Command -ComputerName $wt -ScriptBlock $sb ' + arglist + '-ErrorAction Stop | ConvertTo-Json -Depth 6 -Compress } '
+        + 'catch{ '
+        + '$em=$_.Exception.Message; '
+        + 'if($em -match "WinRM|WSMan|5985|conectar|connect"){ '
+        + '$tcp=New-Object System.Net.Sockets.TcpClient; $sslOk=$false; '
+        + 'try{$ar=$tcp.BeginConnect($wt,5986,$null,$null); if($ar.AsyncWaitHandle.WaitOne(700,$false)){$tcp.EndConnect($ar); $sslOk=$true}}catch{}finally{$tcp.Close()}; '
+        + 'if($sslOk){ Invoke-Command -ComputerName $wt -UseSSL -ScriptBlock $sb ' + arglist + '-ErrorAction Stop | ConvertTo-Json -Depth 6 -Compress } else { throw } '
+        + '} else { throw } '
+        + '} }'
+    )
+    return _strip_winrm_meta(ps_json(script, timeout, target=target))
 
 
 def ping_one(target):
@@ -211,17 +342,42 @@ def save_machine(target, name=None, mac='', status='Não verificada', origin='Ma
     with LOCK, db() as c:
         c.execute('''INSERT INTO machines(target,name,mac,status,origin,last_seen,updated_at)
         VALUES(?,?,?,?,?,?,?) ON CONFLICT(target) DO UPDATE SET
-        name=CASE WHEN excluded.name=machines.target THEN machines.name ELSE excluded.name END,
+        name=CASE
+          WHEN excluded.origin='Manual' AND excluded.name!=machines.target THEN excluded.name
+          WHEN machines.name=machines.target AND excluded.name!=machines.target THEN excluded.name
+          ELSE machines.name
+        END,
         mac=CASE WHEN excluded.mac='' THEN machines.mac ELSE excluded.mac END,
-        status=excluded.status, origin=excluded.origin,
+        status=excluded.status,
+        origin=CASE WHEN machines.origin='Manual' THEN 'Manual' ELSE excluded.origin END,
         last_seen=CASE WHEN excluded.status='Online' THEN excluded.last_seen ELSE machines.last_seen END,
         updated_at=excluded.updated_at''',
         (target, name, mac[:60], status, origin, now() if status == 'Online' else '', now()))
 
 
+def resolve_hostname(target):
+    try:
+        ip = ipaddress.IPv4Address(target)
+    except ValueError:
+        return None
+    if ip.is_loopback:
+        return None
+    try:
+        host = socket.gethostbyaddr(target)[0].strip()
+    except OSError:
+        return None
+    if not host or host == target or not HOST_RE.fullmatch(host) or '..' in host:
+        return None
+    try:
+        ipaddress.ip_address(host)
+        return None
+    except ValueError:
+        return host
+
+
 def discover_neighbors():
     output = ps_json('''Get-NetNeighbor -AddressFamily IPv4 -ErrorAction Stop |
-      Select-Object IPAddress,LinkLayerAddress,State | ConvertTo-Json -Compress''')
+      Select-Object IPAddress,LinkLayerAddress,@{N='State';E={[string]$_.State}} | ConvertTo-Json -Compress''')
     if isinstance(output, dict):
         output = [output]
     result = []
@@ -233,27 +389,38 @@ def discover_neighbors():
             continue
         if not addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_unspecified:
             continue
-        if item.get('State') in ('Unreachable', 'Incomplete', 'Invalid'):
+        state = str(item.get('State') or '')
+        if state in ('Unreachable', 'Incomplete', 'Invalid', '0', '1'):
             continue
-        result.append((ip, item.get('LinkLayerAddress') or ''))
+        mac = str(item.get('LinkLayerAddress') or '').strip()
+        if mac.upper() in ('FF-FF-FF-FF-FF-FF', '00-00-00-00-00-00'):
+            continue
+        result.append((ip, mac))
     return result
 
 
-def record_device(target, info, mac='', origin='Descoberta autorizada'):
-    save_machine(target, mac=mac, status='Online' if info['alive'] else 'Sem resposta', origin=origin)
+def record_device(target, info, mac='', origin='Descoberta autorizada', name=None):
+    save_machine(target, name=name, mac=mac, status='Online' if info['alive'] else 'Sem resposta', origin=origin)
     with LOCK, db() as c:
         c.execute("UPDATE machines SET device_type=?,type_source='probe',type_evidence=? WHERE target=? AND type_source!='manual' AND (device_type='unknown' OR ?!='unknown')",
                   (info['device_type'], info['evidence'], target, info['device_type']))
 
 
+def _probe_and_resolve(target):
+    info = device_discovery.probe(target, ping_one)
+    name = resolve_hostname(target) if info['alive'] else None
+    return info, name
+
+
 def scan_targets(targets):
     found = 0
-    with ThreadPoolExecutor(max_workers=24) as pool:
-        futures = {pool.submit(device_discovery.probe,t,ping_one): t for t in targets}
+    with ThreadPoolExecutor(max_workers=32) as pool:
+        futures = {pool.submit(_probe_and_resolve, t): t for t in targets}
         for future in as_completed(futures):
-            target, info = futures[future], future.result()
+            target = futures[future]
+            info, name = future.result()
             if info['alive']:
-                record_device(target,info)
+                record_device(target, info, name=name)
                 found += 1
     return found
 
@@ -262,14 +429,18 @@ def scan_neighbors():
     # Deduplicate by IPv4, not by (IPv4, MAC): ARP can report the same host more than once.
     # The most recent MAC is retained for the unique target.
     seen = list(dict(discover_neighbors()).items())
+    def _probe_neighbor(t):
+        info = device_discovery.probe(t, ping_one)
+        name = resolve_hostname(t) if info['alive'] else None
+        return info, name
     with ThreadPoolExecutor(max_workers=24) as pool:
-        futures = {pool.submit(device_discovery.probe,t,ping_one):(t,mac) for t,mac in seen}
+        futures = {pool.submit(_probe_neighbor, t):(t,mac) for t,mac in seen}
         online = 0
         for future in as_completed(futures):
             target, mac = futures[future]
-            info = future.result()
+            info, name = future.result()
             online += int(info['alive'])
-            record_device(target,info,mac,'Vizinho de rede')
+            record_device(target,info,mac,'Vizinho de rede',name=name)
     audit('Descoberta de vizinhos','',True,f'{len(seen)} encontrados / {online} acessíveis')
     return {'found':len(seen),'online':online,'note':'Inclui vizinhos conhecidos mesmo sem resposta. Tipo inferido por portas, sujeito a confirmação.'}
 
@@ -304,7 +475,7 @@ def scan_subnet(cidr):
 
 
 def local_segments():
-    addresses=ps_json("Get-NetIPAddress -AddressFamily IPv4 | Where-Object {$_.AddressState -eq 'Preferred'} | Select-Object IPAddress,PrefixLength | ConvertTo-Json -Compress")
+    addresses=ps_json("Get-NetIPAddress -AddressFamily IPv4 | Where-Object {$_.AddressState -eq 'Preferred' -and $_.InterfaceAlias -notmatch 'vEthernet|WSL|Docker|VMware|VirtualBox|Loopback'} | Select-Object IPAddress,PrefixLength | ConvertTo-Json -Compress")
     if isinstance(addresses,dict): addresses=[addresses]
     result=[]
     for item in addresses or []:
@@ -341,8 +512,28 @@ def metrics():
         open_t = c.execute("SELECT COUNT(*) FROM tickets WHERE status!='Resolvido'").fetchone()[0]
         priority = c.execute("SELECT COUNT(*) FROM tickets WHERE priority IN ('Alta','Crítica') AND status!='Resolvido'").fetchone()[0]
         return {'machines': machines, 'online': online, 'tickets': tickets, 'open_tickets': open_t,
-                'priority_tickets': priority, 'windows': WIN, 'zpl_rest_configured': bool(os.environ.get('FLEURY_ZPL_REST_URL')), 'zammad_configured': bool(os.environ.get('FLEURY_ZAMMAD_URL') and os.environ.get('FLEURY_ZAMMAD_TOKEN')),
+                'priority_tickets': priority, 'windows': WIN, 'version': VERSION,
+                'port': int(os.environ.get('FLEURY_TI_PORT', '8765') or 8765),
+                'db_path': str(DB), 'env_path': str(ENV_PATH),
+                'zpl_rest_configured': bool(os.environ.get('FLEURY_ZPL_REST_URL')), 'zammad_configured': bool(os.environ.get('FLEURY_ZAMMAD_URL') and os.environ.get('FLEURY_ZAMMAD_TOKEN')),
                 'username': os.environ.get('USERNAME') or os.environ.get('USER') or 'Técnico', 'at': now()}
+
+
+def _normalize_priority(raw):
+    v = (raw or '').strip().casefold()
+    if v in ('baixa', 'low'): return 'Baixa'
+    if v in ('alta', 'high'): return 'Alta'
+    if v in ('crítica', 'critica', 'critical', 'urgente', 'very high'): return 'Crítica'
+    if v in ('média', 'media', 'normal', 'medium'): return 'Média'
+    return 'Média'
+
+
+def _normalize_status(raw):
+    v = (raw or '').strip().casefold()
+    if v in ('em andamento', 'em_andamento', 'in progress', 'in_progress', 'open', 'andamento'): return 'Em andamento'
+    if v in ('pendente', 'pending', 'aguardando', 'waiting'): return 'Pendente'
+    if v in ('resolvido', 'fechado', 'concluído', 'concluido', 'resolved', 'closed'): return 'Resolvido'
+    return 'Aberto'
 
 
 def ticket_import(csv_text):
@@ -369,10 +560,8 @@ def ticket_import(csv_text):
             external = col(r, 'numero', 'número', 'ticket', 'chamado', 'id', 'number')[:90]
             requester = col(r, 'solicitante', 'requester', 'usuario', 'usuário', 'caller')[:120]
             machine = col(r, 'maquina', 'máquina', 'computador', 'hostname', 'machine', 'target')[:120]
-            priority = col(r, 'prioridade', 'priority').capitalize()
-            priority = priority if priority in PRIORITIES else 'Média'
-            status = col(r, 'status', 'situacao', 'situação').capitalize()
-            status = status if status in STATUSES else 'Aberto'
+            priority = _normalize_priority(col(r, 'prioridade', 'priority'))
+            status = _normalize_status(col(r, 'status', 'situacao', 'situação'))
             assigned = col(r, 'tecnico', 'técnico', 'assigned', 'atendente', 'responsavel', 'responsável')[:120]
             category = col(r, 'categoria', 'category')
             if category not in CATEGORIES: category = insights.suggest_category(title)
@@ -404,13 +593,15 @@ def get_inventory(target):
       $sp=Get-Service -Name Spooler -ErrorAction SilentlyContinue;
       [PSCustomObject]@{ Host=$env:COMPUTERNAME; SO=$os.Caption; Versao=$os.Version;
       MemoriaGB=[math]::Round($pc.TotalPhysicalMemory/1GB,1);
-      Processador=$cpu.Name; Dominio=$pc.Domain; Usuario=$pc.UserName;
-      UltimoBoot=([string]$os.LastBootUpTime); Spooler=([string]$sp.Status) }'''
+      Processador=$cpu.Name; Dominio=$pc.Domain;
+      Usuario=$(if($pc.UserName){$pc.UserName}else{'Nenhum usuário interativo'});
+      UltimoBoot=($(if($os.LastBootUpTime){$os.LastBootUpTime.ToString('yyyy-MM-dd HH:mm:ss')}else{''}));
+      Spooler=([string]$sp.Status) }'''
     return remote_script(target, body)
 
 
 def list_printers(target):
-    body = '''@(Get-Printer -ErrorAction Stop | Select-Object Name,PrinterStatus,DriverName,Shared)'''
+    body = '''@(Get-Printer -ErrorAction Stop | Select-Object Name,@{N='PrinterStatus';E={[string]$_.PrinterStatus}},DriverName,Shared,PortName)'''
     response = remote_script(target, body)
     if not isinstance(response, list):
         return [] if response is None else [response]
@@ -420,6 +611,7 @@ def list_printers(target):
 def clear_printer(target, printer):
     if not isinstance(printer, str) or not 1 <= len(printer.strip()) <= 150:
         raise ValueError('Selecione o nome de uma impressora válida.')
+    printer = printer.strip()
     body = '''param($p)
       $printer=Get-Printer -Name $p -ErrorAction Stop;
       $jobs=@(Get-PrintJob -PrinterName $printer.Name -ErrorAction Stop);
@@ -435,9 +627,31 @@ def restart_spooler(target):
 
 def restart_machine(target):
     require_computer(target)
-    return ps_json('$t=' + ps_literal(target) + '; '
-                   + 'Restart-Computer -ComputerName $t -Force -ErrorAction Stop; '
-                   + '[PSCustomObject]@{ Mensagem="Reinício solicitado" } | ConvertTo-Json -Compress', timeout=40)
+    hint = _hostname_hint(target)
+    script = (
+        '$t=' + ps_literal(target) + '; '
+        + '$hint=' + ps_literal(hint) + '; '
+        + '$localNames=@("localhost","127.0.0.1",$env:COMPUTERNAME); '
+        + 'try{$hn=[System.Net.Dns]::GetHostName(); if($hn){$localNames+=$hn}}catch{}; '
+        + 'try{$fq=([System.Net.Dns]::GetHostEntry("")).HostName; if($fq){$localNames+=$fq}}catch{}; '
+        + '$localIPs=@([System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | '
+        + 'ForEach-Object{$_.GetIPProperties().UnicastAddresses} | '
+        + 'Where-Object{$_.Address.AddressFamily -eq "InterNetwork"} | '
+        + 'ForEach-Object{$_.Address.IPAddressToString}); '
+        + '$isLocal=($localNames -contains $t) -or ($localIPs -contains $t); '
+        + 'if($isLocal){ Restart-Computer -Force -ErrorAction Stop } '
+        + 'else { '
+        + '$wt=$t; '
+        + 'if($t -match "^\\d{1,3}(\\.\\d{1,3}){3}$"){ '
+        + 'try{$e=[System.Net.Dns]::GetHostEntry($t); if($e -and $e.HostName -and $e.HostName -ne $t){$wt=$e.HostName}}catch{}; '
+        + 'if($wt -eq $t -and $hint){$wt=$hint} '
+        + '}; '
+        + 'try{ Restart-Computer -ComputerName $wt -Force -ErrorAction Stop } '
+        + 'catch{ Invoke-Command -ComputerName $wt -ScriptBlock { Restart-Computer -Force -ErrorAction Stop } -ErrorAction Stop } '
+        + '}; '
+        + '[PSCustomObject]@{ Mensagem="Reinício solicitado" } | ConvertTo-Json -Compress'
+    )
+    return ps_json(script, timeout=40, target=target)
 
 
 
@@ -559,7 +773,7 @@ def list_asset_images(target):
 
 def detect_image_format(data):
     if data.startswith(bytes.fromhex('89504e470d0a1a0a')): return 'image/png','.png'
-    if data.startswith(bytes.fromhex('ffd8ff')) and data.endswith(bytes.fromhex('ffd9')): return 'image/jpeg','.jpg'
+    if data.startswith(bytes.fromhex('ffd8ff')) and data.rstrip(b'\x00').endswith(bytes.fromhex('ffd9')): return 'image/jpeg','.jpg'
     if len(data)>=12 and data.startswith(b'RIFF') and data[8:12]==b'WEBP': return 'image/webp','.webp'
     raise ValueError('Formato não suportado. Use PNG, JPEG ou WebP válido.')
 
@@ -708,18 +922,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def send(self, code=200, obj=None, typ='application/json; charset=utf-8', payload=None, extra=None):
         data = payload if payload is not None else json.dumps(obj, ensure_ascii=False).encode('utf-8')
-        self.send_response(code)
-        self.send_header('Content-Type', typ)
-        self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'no-store')
-        self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('X-Frame-Options', 'DENY')
-        self.send_header('Referrer-Policy', 'no-referrer')
-        self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'")
-        for key, value in (extra or {}).items():
-            self.send_header(key, value)
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.send_response(code)
+            self.send_header('Content-Type', typ)
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('X-Frame-Options', 'DENY')
+            self.send_header('Referrer-Policy', 'no-referrer')
+            self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'")
+            for key, value in (extra or {}).items():
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
 
     def error(self, code, message):
         self.send(code, {'error': str(message)})
@@ -737,6 +954,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         try:
             self.handle_get()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
         except (ValueError, RuntimeError) as exc:
             self.error(400, str(exc))
         except Exception as exc:
@@ -810,8 +1029,9 @@ class Handler(BaseHTTPRequestHandler):
             ident = int((params.get('id') or ['0'])[0])
             rec = rows('SELECT filename,mime FROM asset_images WHERE id=?', (ident,))
             if not rec: return self.error(404, 'Imagem inexistente.')
-            content = (IMAGE_DIR / rec[0]['filename']).read_bytes()
-            return self.send(200, typ=rec[0]['mime'], payload=content)
+            img_path = IMAGE_DIR / rec[0]['filename']
+            if not img_path.is_file(): return self.error(404, 'Arquivo de imagem ausente.')
+            return self.send(200, typ=rec[0]['mime'], payload=img_path.read_bytes())
         if path == '/api/logs':
             return self.send(obj=rows('SELECT * FROM audit ORDER BY id DESC LIMIT 150'))
         if path == '/api/admin/inventory':
@@ -870,12 +1090,17 @@ class Handler(BaseHTTPRequestHandler):
                 lambda: maintenance.call(remote_script, target, routine, timeout=90))
 
         if path == '/api/tickets/export':
+            def _csv_safe(val):
+                s = str(val if val is not None else '')
+                if s and (s[0] in ('=', '+', '@', '\t', '\r') or (s[0] == '-' and not s[1:].replace('.', '', 1).isdigit())):
+                    return "'" + s
+                return s
             output = io.StringIO()
             writer = csv.writer(output, delimiter=';')
             keys = ['id','external_id','title','requester','target','priority','status','assigned','origin','category','created_at','resolved_at','sla_due_at']
             writer.writerow(keys)
             for t in rows('SELECT * FROM tickets ORDER BY id'):
-                writer.writerow([t[x] for x in keys])
+                writer.writerow([_csv_safe(t[x]) for x in keys])
             return self.send(200, payload=('\ufeff' + output.getvalue()).encode('utf-8'),
                              typ='text/csv; charset=utf-8',
                              extra={'Content-Disposition':'attachment; filename="fila_atendimentos.csv"'})
@@ -896,8 +1121,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error(403, 'Acesso local via 127.0.0.1 ou localhost obrigatório.')
             if not self.authorized():
                 return self.error(403, 'Sessão não autorizada.')
-            origin = self.headers.get('Origin') or ''
-            if origin and origin != 'http://' + self.headers.get('Host', ''):
+            origin = (self.headers.get('Origin') or '').lower()
+            host = (self.headers.get('Host') or '').lower()
+            if origin and origin != 'http://' + host:
                 return self.error(403, 'Origem não permitida.')
             size = int(self.headers.get('Content-Length') or '0')
             if size <= 0 or size > 2100000:
@@ -906,6 +1132,8 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 raise ValueError('Dados inválidos.')
             self.handle_post(urlparse(self.path).path, body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
         except (ValueError, RuntimeError, json.JSONDecodeError) as exc:
             self.error(400, str(exc))
         except Exception as exc:
@@ -952,6 +1180,7 @@ class Handler(BaseHTTPRequestHandler):
             audit('Classificação de atendimento', str(ident), True, category)
             return self.send(obj={'ok': True})
         if path == '/api/machines/classify':
+            if isinstance(target, str): target = target.strip()
             validate_target(target,registered=True)
             kind=b.get('device_type')
             if kind not in ('computer','printer','unknown'): raise ValueError('Tipo inválido.')
@@ -960,6 +1189,7 @@ class Handler(BaseHTTPRequestHandler):
             audit('Classificar dispositivo',target,True,kind)
             return self.send(obj={'ok':True})
         if path == '/api/machines/add':
+            if isinstance(target, str): target = target.strip()
             validate_target(target)
             save_machine(target, name=b.get('name'), origin='Manual')
             audit('Cadastro de máquina', target, True)
@@ -982,11 +1212,17 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/machines/verify':
             validate_target(target, registered=True)
             online = ping_one(target)
+            tcp_ports = []
+            if not online:
+                probe_info = device_discovery.probe(target, lambda _: False)
+                online = probe_info['alive']
+                tcp_ports = probe_info.get('ports', [])
             with LOCK, db() as c:
                 c.execute('''UPDATE machines SET status=?, updated_at=?,
                 last_seen=CASE WHEN ? THEN ? ELSE last_seen END WHERE target=?''',
                           ('Online' if online else 'Sem resposta', now(), int(online), now(), target))
-            return self.send(obj={'ok': True, 'online': online, 'note': 'ICMP pode ser bloqueado.'})
+            note = 'Conectividade TCP confirmada (ICMP bloqueado).' if tcp_ports else 'ICMP pode ser bloqueado.'
+            return self.send(obj={'ok': True, 'online': online, 'tcp_ports': tcp_ports, 'note': note})
         if path == '/api/tickets/zammad-sync':
             try:
                 return self.send(obj=sync_zammad())
@@ -1153,13 +1389,15 @@ class Handler(BaseHTTPRequestHandler):
             if status not in STATUSES: raise ValueError('Status inválido.')
             ident = int(b.get('id',0))
             with LOCK, db() as c:
-                previous = c.execute('SELECT status,resolved_at FROM tickets WHERE id=?',(ident,)).fetchone()
+                previous = c.execute('SELECT status,resolved_at,assigned,resolution_notes FROM tickets WHERE id=?',(ident,)).fetchone()
                 if previous is None: raise ValueError('Atendimento não encontrado.')
                 resolved = previous['resolved_at']
                 if status == 'Resolvido' and previous['status'] != 'Resolvido': resolved = now()
                 if status != 'Resolvido': resolved = ''
-                c.execute('UPDATE tickets SET status=?,updated_at=?,resolved_at=? WHERE id=?',
-                          (status,now(),resolved,ident))
+                assigned = text_field(b, 'assigned', 120) if 'assigned' in b else previous['assigned']
+                notes = text_field(b, 'resolution_notes', 1000) if 'resolution_notes' in b else previous['resolution_notes']
+                c.execute('UPDATE tickets SET status=?,assigned=?,resolution_notes=?,updated_at=?,resolved_at=? WHERE id=?',
+                          (status,assigned,notes,now(),resolved,ident))
             audit('Atualizar atendimento', str(ident), True, status)
             return self.send(obj={'ok': True})
         remote = {'/api/admin/rdp':'Abrir RDP','/api/admin/terminal':'Abrir sessão PowerShell',
@@ -1178,7 +1416,18 @@ class Handler(BaseHTTPRequestHandler):
                                      creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                     result = {'message': 'Área de Trabalho Remota aberta. Autenticação Windows necessária.'}
                 elif path == '/api/admin/terminal':
-                    command = 'Enter-PSSession -ComputerName ' + target
+                    hint = _hostname_hint(target)
+                    command = (
+                        f"$t='{target}'; $h='{hint}'; "
+                        "$ln=@('localhost','127.0.0.1',$env:COMPUTERNAME); "
+                        "try{$ln+=[System.Net.Dns]::GetHostName()}catch{}; "
+                        "$li=@([System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | "
+                        "ForEach-Object{$_.GetIPProperties().UnicastAddresses} | "
+                        "Where-Object{$_.Address.AddressFamily -eq 'InterNetwork'} | "
+                        "ForEach-Object{$_.Address.IPAddressToString}); "
+                        "if(($ln -contains $t) -or ($li -contains $t)){Write-Host ('Sessao PowerShell local: '+$t)} "
+                        "else{$wt=$t; if($t -match '^\\d{1,3}(\\.\\d{1,3}){3}$'){try{$e=[System.Net.Dns]::GetHostEntry($t); if($e -and $e.HostName -and $e.HostName -ne $t){$wt=$e.HostName}}catch{}; if($wt -eq $t -and $h){$wt=$h}}; Enter-PSSession -ComputerName $wt}"
+                    )
                     subprocess.Popen(['powershell.exe', '-NoExit', '-NoProfile', '-Command', command],
                                      creationflags=getattr(subprocess, 'CREATE_NEW_CONSOLE', 0))
                     result = {'message': 'Console PowerShell aberto. Permissões WinRM necessárias.'}
@@ -1196,16 +1445,37 @@ class Handler(BaseHTTPRequestHandler):
         self.error(404, 'Rota não encontrada.')
 
 
+class LocalServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def _is_fleury_running(url):
+    try:
+        with build_opener(NoRedirect()).open(Request(url, method='GET'), timeout=1.5) as resp:
+            return (resp.headers.get('Server') or '').startswith('FleuryTI/')
+    except Exception:
+        return False
+
+
 def main():
     initialize()
     SOFTWARE_MANAGER.recover()
     port = int(os.environ.get('FLEURY_TI_PORT', '8765'))
-    server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    url = f'http://127.0.0.1:{port}/'
+    try:
+        server = LocalServer(('127.0.0.1', port), Handler)
+    except OSError as exc:
+        if _is_fleury_running(url):
+            print('Fleury TI Control Center já está em execução em', url)
+            if '--no-browser' not in sys.argv:
+                webbrowser.open(url)
+            return
+        raise RuntimeError(f'Não foi possível iniciar na porta {port}: {exc}. Defina FLEURY_TI_PORT para usar outra porta.') from exc
     server.cleanup_previews = {}
     server.restore_previews = {}
-    url = f'http://127.0.0.1:{port}/'
     print('==============================================')
-    print(' FLEURY TI CONTROL CENTER - versão 1.3.2')
+    print(f' FLEURY TI CONTROL CENTER - versão {VERSION}')
     print(' Local:', url)
     print(' Usuário:', metrics()['username'])
     print(' Windows:', WIN)
@@ -1213,7 +1483,7 @@ def main():
     print(' Para encerrar: CTRL+C')
     print('==============================================')
     if '--no-browser' not in sys.argv:
-        threading.Timer(1.2, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.5, lambda: webbrowser.open(url)).start()
     try:
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:

@@ -19,8 +19,8 @@ $apps=@(Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
  'processes': r'''
 $ps=@(Get-Process -ErrorAction SilentlyContinue |
  Sort-Object WorkingSet64 -Descending |
- Select-Object -First 30 Name,Id,@{n='MemoriaMB';e={[math]::Round($_.WorkingSet64/1MB,1)}},CPU)
-[pscustomobject]@{Tipo='Processos';Observacao='Fotografia do uso de memória. CPU corresponde ao tempo acumulado, não à porcentagem instantânea.';Itens=$ps}
+ Select-Object -First 30 Name,Id,@{n='MemoriaMB';e={[math]::Round($_.WorkingSet64/1MB,1)}},@{n='CPU_s';e={if($null -ne $_.CPU){[math]::Round($_.CPU,1)}else{0}}})
+[pscustomobject]@{Tipo='Processos';Observacao='Fotografia do uso de memória. CPU_s corresponde ao tempo acumulado em segundos, não à porcentagem instantânea.';Itens=$ps}
 ''',
  'drives': r'''
 $vols=@(Get-CimInstance Win32_LogicalDisk -ErrorAction Stop |
