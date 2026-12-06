@@ -12,6 +12,7 @@ from pathlib import Path
 import platform
 import re
 import secrets
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -35,6 +36,7 @@ import admin_scripts
 import device_discovery
 import software_jobs
 import network_tools
+import temp_cleanup
 
 # Arquivos da aplicação empacotada podem ficar no diretório protegido _internal.
 # Os dados reais nunca devem ser criados dentro desse diretório nem em Program Files.
@@ -713,8 +715,49 @@ def performance_check(target):
 
 def cleanup_temps(target, days=14, commit=False):
     days = maintenance.validate_days(days)
+    validate_target(target, registered=True)
+    # Máquina local: limpeza em Python puro (sem powershell.exe), mais leve nas
+    # estações fracas de recepção e com menos ruído para o EDR. Outra máquina:
+    # continua pela via remota WinRM/PowerShell.
+    if WIN and temp_cleanup.is_local_target(target):
+        return temp_cleanup.cleanup_local_temps(days, bool(commit))
     return maintenance.call(remote_script, target, maintenance.CLEANUP_PS,
                             {'days': days, 'commit': bool(commit)}, timeout=180)
+
+
+def quick_optimize(target, days=14):
+    days = maintenance.validate_days(days)
+    validate_target(target, registered=True)
+    # Máquina local: mesma limpeza conservadora em Python puro, medindo o espaço
+    # livre antes e depois com a biblioteca padrão (sem powershell.exe).
+    if WIN and temp_cleanup.is_local_target(target):
+        system_root = os.environ.get('SystemDrive') or 'C:'
+        if not system_root.endswith('\\'):
+            system_root += '\\'
+        def free_gb():
+            try:
+                return round(shutil.disk_usage(system_root).free / (1024 ** 3), 2)
+            except OSError:
+                return None
+        before = free_gb()
+        cleanup = temp_cleanup.cleanup_local_temps(days, True)
+        after = free_gb()
+        return {
+            'Computador': os.environ.get('COMPUTERNAME', ''),
+            'Perfil': 'Otimização rápida conservadora',
+            'Motor': 'Python local (sem PowerShell)',
+            'EspacoLivreAntesGB': before,
+            'EspacoLivreDepoisGB': after,
+            'Limpeza': cleanup,
+            'ProgramasRemovidos': 0,
+            'SegurancaWindowsAlterada': False,
+            'Mensagem': ('Somente TEMP antigo. Sem remoção de aplicativos, sem tweaks de '
+                         'registro, sem parar serviços, sem desabilitar proteção.'),
+            'Aviso': ('Melhora de desempenho não é garantida. Disco 100% requer diagnóstico '
+                      'de I/O, eventos e integridade física.'),
+        }
+    return maintenance.call(remote_script, target, maintenance.QUICK_OPTIMIZE_PS,
+                            {'days': days, 'commit': True}, timeout=135)
 
 
 def zebra_check(target, printer):
@@ -1314,8 +1357,7 @@ class Handler(BaseHTTPRequestHandler):
             label = 'Otimização rápida (TEMP)' if quick else 'Limpeza direta de TEMP'
             try:
                 if quick:
-                    result = maintenance.call(remote_script, target, maintenance.QUICK_OPTIMIZE_PS,
-                                              {'days': days, 'commit': True}, timeout=135)
+                    result = quick_optimize(target, days)
                     metrics = result.get('Limpeza', {}) or {}
                 else:
                     result = cleanup_temps(target, days, True)
