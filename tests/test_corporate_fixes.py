@@ -64,6 +64,50 @@ class CorporateFixesTests(unittest.TestCase):
         # O arquivo temporário é removido após a execução.
         self.assertFalse(any(app.PS_TMP.iterdir()))
 
+    def test_zebra_host_status_interpretation(self):
+        import network_tools
+        # ~HS sintético: papel acabou (string1 campo1=1) e cabeçote aberto (string2 campo2=1).
+        frames = ['030,1,0,1234,000,0,0,0,000,0,0,0', '001,0,1,0,0,0,0,0,00000000,0,000', '1234,0']
+        flags, problems = network_tools.parse_host_status(frames)
+        self.assertTrue(flags['SemPapel'])
+        self.assertTrue(flags['CabecoteAberto'])
+        self.assertIn('Sem mídia/papel', problems)
+        self.assertIn('Cabeçote aberto', problems)
+        # Impressora saudável: nenhum problema.
+        ok_frames = ['030,0,0,1234,000,0,0,0,000,0,0,0', '001,0,0,0,0,0,0,0,00000000,0,000', '1234,0']
+        _, none = network_tools.parse_host_status(ok_frames)
+        self.assertEqual(none, [])
+
+    def test_zebra_live_status_rejects_non_internal_ip(self):
+        import network_tools
+        for bad in ('8.8.8.8', 'nao-ip', ''):
+            with self.assertRaises((ValueError, RuntimeError)):
+                network_tools.zebra_status(bad, 9100)
+        with self.assertRaises(ValueError):
+            network_tools.zebra_status('10.0.0.5', 80)  # porta não permitida
+
+    def test_zebra_live_status_route_reads_only_and_audits_without_label_content(self):
+        fake = {'Impressora': '10.0.0.50', 'Porta': 9100, 'Pronta': False,
+                'Problemas': ['Sem mídia/papel', 'Cabeçote aberto'],
+                'Identificacao': {'Modelo': 'ZD420'}, 'Estado': {'SemPapel': True}}
+        with patch.object(app.network_tools, 'zebra_status', return_value=fake) as probe:
+            self.h.send.reset_mock()
+            self.h.handle_post('/api/zebra/live-status', {'ip': '10.0.0.50', 'port': 9100})
+        probe.assert_called_once_with('10.0.0.50', 9100)
+        obj = self.h.send.call_args.kwargs.get('obj') or self.h.send.call_args.args[1]
+        self.assertTrue(obj['ok'])
+        self.assertEqual(obj['result']['Problemas'], ['Sem mídia/papel', 'Cabeçote aberto'])
+        row = app.rows('SELECT * FROM audit ORDER BY id DESC LIMIT 1')[0]
+        self.assertEqual(row['action'], 'Diagnóstico Zebra (rede)')
+        self.assertEqual(row['target'], '10.0.0.50')
+        self.assertEqual(row['success'], 0)
+        self.assertNotIn('^', row['details'])  # nunca registra ZPL/conteúdo de etiqueta
+        self.assertIn('problemas=2', row['details'])
+        with patch.object(app.network_tools, 'zebra_status', side_effect=RuntimeError('Sem comunicação com 10.0.0.50:9100')):
+            with self.assertRaises(RuntimeError):
+                self.h.handle_post('/api/zebra/live-status', {'ip': '10.0.0.50', 'port': 9100})
+        self.assertEqual(app.rows('SELECT success FROM audit ORDER BY id DESC LIMIT 1')[0]['success'], 0)
+
     def test_clixml_error_cleanup_and_corporate_hints(self):
         clixml = (
             '#< CLIXML\n'

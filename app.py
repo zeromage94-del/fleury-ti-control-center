@@ -34,6 +34,7 @@ import integrations
 import admin_scripts
 import device_discovery
 import software_jobs
+import network_tools
 
 # Arquivos da aplicação empacotada podem ficar no diretório protegido _internal.
 # Os dados reais nunca devem ser criados dentro desse diretório nem em Program Files.
@@ -1179,6 +1180,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(obj={'ok': True, 'result': result})
             except Exception as exc:
                 audit(action, destination, False, str(exc))
+                raise
+        if path == '/api/zebra/live-status':
+            # Consulta ~HS/~HI direto na impressora de rede. Somente leitura:
+            # não imprime, não calibra, não envia conteúdo de etiqueta.
+            ip = str(b.get('ip', '')).strip()
+            port = b.get('port', 9100)
+            try:
+                result = network_tools.zebra_status(ip, port)
+                audit('Diagnóstico Zebra (rede)', ip, bool(result.get('Pronta')),
+                      f'porta={result.get("Porta")}; problemas={len(result.get("Problemas", []))}')
+                return self.send(obj={'ok': True, 'result': result})
+            except Exception as exc:
+                audit('Diagnóstico Zebra (rede)', ip, False, str(exc)[:300])
                 raise
         if path == '/api/system/shutdown':
             if b.get('confirm') is not True:
