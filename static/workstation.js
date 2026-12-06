@@ -62,7 +62,7 @@ function software(){
   `<button type="button" class="sw-cat-tab ${S.softwareCategory===c?'active':''}" data-act="software-category" data-category="${esc(c)}">${esc(c)}</button>`).join('')}</div>
  <div class="sw-groups">${groupsHtml}</div>
  ${result}
- <p class="sw-hint">Catálogo fechado de aplicativos conhecidos, adaptado do conceito visual do WinUtil. Não executa o comando <code>irm ... | iex</code>, nem instala ou remove ferramentas de segurança corporativa. A TI deve homologar os pacotes e versões antes de utilizar em produção.</p>
+ <p class="sw-hint">Catálogo fechado de aplicativos conhecidos, adaptado do conceito visual do WinUtil. Não baixa nem executa scripts de páginas externas, nem instala ou remove ferramentas de segurança corporativa. A TI deve homologar os pacotes e versões antes de utilizar em produção.</p>
  </div>
  <aside class="sw-sidecol">
  <div class="sw-target-card"><header>${ico('monitor')} <strong>Computador de destino</strong></header>

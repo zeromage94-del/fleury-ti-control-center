@@ -22,7 +22,7 @@ document.querySelector('#global-add-machine').addEventListener('click',()=>act('
 // Catálogo único: atalhos legados são redirecionados para software.
 function winutil(){
  const body=software().replace('Instalação de Software','WinUtil • Instalar e Desinstalar');
- const official=`<section class="winutil-official"><div><strong>${ico('shield')} WinUtil original — Chris Titus Tech</strong><p>O catálogo abaixo funciona dentro do Fleury TI por WinGet, com permissões autorizadas. O projeto original abre em PowerShell separado; não é incorporado nem executado automaticamente em máquinas remotas.</p><code id="winutil-official-command">irm https://christitus.com/win | iex</code></div><div class="winutil-links"><button type="button" class="btn" data-act="winutil-copy">${ico('list')} Copiar comando oficial</button><button type="button" class="btn" data-act="winutil-repo">${ico('link')} Abrir GitHub oficial</button><button type="button" class="btn primary" data-act="software-page">${ico('download')} Central de instalação</button></div></section>`;
+ const official=`<section class="winutil-official"><div><strong>${ico('shield')} WinUtil original — Chris Titus Tech</strong><p>O catálogo abaixo funciona dentro do Fleury TI por WinGet, com permissões autorizadas. O WinUtil original só deve ser usado por cópia local revisada, na estação do técnico; o Fleury não baixa nem executa scripts de páginas externas.</p></div><div class="winutil-links"><button type="button" class="btn" data-act="winutil-repo">${ico('link')} Abrir GitHub oficial</button><button type="button" class="btn primary" data-act="software-page">${ico('download')} Central de instalação</button></div></section>`;
  return body.replace('<div class="sw-topband">',official+'<div class="sw-topband">');
 }
 // Este painel SUBSTITUI a antiga biblioteca, que não tinha limpeza nem restauração.
@@ -74,12 +74,6 @@ switchPage=function(page){
 };
 const previousUpgradeAct=act;
 act=async function(action,data={}){
- if(action==='winutil-copy'){
-  const command='irm https://christitus.com/win | iex';
-  try{await navigator.clipboard.writeText(command);toast('Comando oficial copiado. Revise o código e execute somente em terminal autorizado.');}
-  catch(e){showModal({title:'Comando oficial do WinUtil',desc:command+' — Copie e execute manualmente apenas em ambiente aprovado.',actionText:'Fechar'});}
-  return;
- }
  if(action==='winutil-repo'){window.open('https://github.com/ChrisTitusTech/winutil','_blank','noopener,noreferrer');return;}
  if(action==='software-page'&&S.page==='winutil')return switchPage('software');
  return previousUpgradeAct(action,data);

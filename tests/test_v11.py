@@ -27,7 +27,11 @@ class V11Tests(unittest.TestCase):
         self.assertIn('data-act="restore-create"',js)
         self.assertIn('data-act="restore-list"',js)
         self.assertIn('data-act="software-page"',js)
-        self.assertIn('winutil-copy',js)
+        # O comando externo irm|iex foi removido por acionar alertas de EDR;
+        # o WinUtil original só é referenciado pelo link do repositório oficial.
+        self.assertNotIn('irm ',js)
+        self.assertNotIn('christitus.com/win',js)
+        self.assertIn('data-act="winutil-repo"',js)
         self.assertIn('Criado por Ana Tazinaffo',js)
     def test_temp_script_does_not_remove_other_files(self):
         s=maintenance.CLEANUP_PS

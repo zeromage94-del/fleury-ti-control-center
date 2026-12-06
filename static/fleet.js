@@ -46,7 +46,7 @@ software=function(){
  <div class="section-gap">${panel('Fila de software em segundo plano','list',`<div id="software-job-list" class="panel-body">${jobsMarkup()}</div>`,`<button class="btn sm" data-act="software-jobs-refresh">Atualizar fila</button>`)}</div>
  ${S.softwareResult&&S.softwareResult.target===machine?.target?`<div class="section-gap">${panel('Aplicativos instalados por máquina','list',`<div class="panel-body"><p>${esc(S.softwareResult.target)}</p>${prettyData(S.softwareResult.result)}</div>`)}</div>`:''}`;
 };
-// A aba WinUtil remota usa o mesmo catálogo nativo, sem executar irm/iex na rede.
+// A aba WinUtil remota usa o mesmo catálogo nativo, sem baixar scripts da rede.
 winutil=function(){return software();};
 const fleetPreviousAct=act;
 act=async function(action,data={}){

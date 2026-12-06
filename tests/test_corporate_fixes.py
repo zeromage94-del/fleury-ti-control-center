@@ -37,6 +37,33 @@ class CorporateFixesTests(unittest.TestCase):
         self.h.authorized = lambda: True
         self.h.server = SimpleNamespace(restore_previews={}, shutdown=MagicMock(), server_port=8765)
 
+    def test_powershell_avoids_encodedcommand_and_cleans_temp_script(self):
+        captured = {}
+
+        def fake_run(args, **kwargs):
+            captured['args'] = args
+            captured['input'] = kwargs.get('input')
+            captured['env'] = kwargs.get('env') or {}
+            path = captured['env'].get('FLEURY_PS_FILE')
+            captured['script'] = Path(path).read_text('utf-8-sig') if path and Path(path).is_file() else None
+            return SimpleNamespace(returncode=0, stdout='[]', stderr='')
+
+        with patch.object(app, 'PS_TMP', Path(self.temp.name) / 'ps_tmp'), \
+             patch.object(app.subprocess, 'run', side_effect=fake_run):
+            app.PS_TMP.mkdir(parents=True, exist_ok=True)
+            out = app.powershell("Get-Date | ConvertTo-Json")
+        self.assertEqual(out, '[]')
+        # Sem base64 na linha de comando: o padrão -EncodedCommand/-enc dispara alertas de EDR.
+        self.assertNotIn('-EncodedCommand', captured['args'])
+        self.assertNotIn('-enc', captured['args'])
+        self.assertIn('-Command', captured['args'])
+        # O script real é gravado em texto legível e executado via bootstrap em memória.
+        self.assertIn('scriptblock', captured['input'].lower())
+        self.assertIn('FLEURY_PS_FILE', captured['env'])
+        self.assertIn('Get-Date | ConvertTo-Json', captured['script'])
+        # O arquivo temporário é removido após a execução.
+        self.assertFalse(any(app.PS_TMP.iterdir()))
+
     def test_clixml_error_cleanup_and_corporate_hints(self):
         clixml = (
             '#< CLIXML\n'

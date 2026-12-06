@@ -49,6 +49,8 @@ else:
 DATA.mkdir(parents=True, exist_ok=True)
 IMAGE_DIR = DATA / 'images'
 IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+PS_TMP = DATA / 'ps_tmp'
+PS_TMP.mkdir(parents=True, exist_ok=True)
 ENV_PATH = DATA / '.env'
 VERSION = '1.3.2'
 CATEGORIES = ('Lentidão', 'Disco 100%', 'Impressora Zebra', 'PINPAD / TEF', 'Impressão geral', 'Rede', 'Sistema Windows', 'Outros', 'Não classificado')
@@ -239,6 +241,17 @@ def _strip_winrm_meta(obj):
     return obj
 
 
+# Bootstrap legível em ASCII: lê o script real (UTF-8) do arquivo apontado por
+# uma variável de ambiente e o executa como bloco em memória. Evita o padrão
+# -EncodedCommand (base64 na linha de comando), que antivírus/EDR corporativos
+# tratam como ofuscação de PowerShell e costuma gerar alertas em operações
+# administrativas legítimas. Não executa um arquivo .ps1 pelo interpretador, de
+# modo que não depende de alterar a ExecutionPolicy nem a contorna. O conteúdo
+# continua visível ao AMSI e ao log de blocos de script (evento 4104).
+_PS_BOOTSTRAP = ('& ([scriptblock]::Create('
+                 '[IO.File]::ReadAllText($env:FLEURY_PS_FILE,[Text.Encoding]::UTF8)))')
+
+
 def powershell(script, timeout=28, target=''):
     if not WIN:
         raise RuntimeError('Esta função requer Windows 10/11 e PowerShell.')
@@ -246,13 +259,26 @@ def powershell(script, timeout=28, target=''):
                 "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
                 "$OutputEncoding=[Text.Encoding]::UTF8; ")
     full_script = preamble + script
-    args = ['powershell.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand',
-            base64.b64encode(full_script.encode('utf-16-le')).decode('ascii')]
+    # Script gravado em texto legível (UTF-8 com BOM) numa pasta fixa de dados,
+    # para que a Segurança possa inspecioná-lo; o caminho é passado por variável
+    # de ambiente (não pela linha de comando), evitando problemas de acento.
+    script_file = PS_TMP / ('op_' + secrets.token_hex(8) + '.ps1')
     try:
-        p = subprocess.run(args, capture_output=True, encoding='utf-8', errors='replace',
-                           timeout=timeout, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-    except subprocess.TimeoutExpired:
-        raise RuntimeError('Tempo esgotado. Verifique conectividade, WinRM e permissões.')
+        script_file.write_text(full_script, encoding='utf-8-sig')
+        child_env = dict(os.environ)
+        child_env['FLEURY_PS_FILE'] = str(script_file)
+        args = ['powershell.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', '-']
+        try:
+            p = subprocess.run(args, input=_PS_BOOTSTRAP, capture_output=True, encoding='utf-8',
+                               errors='replace', timeout=timeout, env=child_env,
+                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        except subprocess.TimeoutExpired:
+            raise RuntimeError('Tempo esgotado. Verifique conectividade, WinRM e permissões.')
+    finally:
+        try:
+            script_file.unlink()
+        except OSError:
+            pass
     if p.returncode:
         raise RuntimeError(_clean_ps_error(p.stderr or p.stdout or 'Falha na execução remota', target)[:750])
     return p.stdout.strip()
