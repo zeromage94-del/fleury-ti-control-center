@@ -78,6 +78,45 @@ class CorporateFixesTests(unittest.TestCase):
         _, none = network_tools.parse_host_status(ok_frames)
         self.assertEqual(none, [])
 
+    def test_corporate_hosts_filter_and_cap(self):
+        valid = app._corporate_hosts(['dc01.corp', 'bad host!', '', '1.2.3.4', 'srv_x'])
+        self.assertIn('dc01.corp', valid)
+        self.assertIn('1.2.3.4', valid)
+        self.assertNotIn('bad host!', valid)   # espaço não permitido
+        self.assertNotIn('', valid)
+        self.assertNotIn('srv_x', valid)       # sublinhado não permitido
+        # Limite de 6 hosts, aplicado antes da validação.
+        capped = app._corporate_hosts(['h%d.corp' % i for i in range(10)])
+        self.assertLessEqual(len(capped), 6)
+        self.assertEqual(app._corporate_hosts(None), [])
+
+    def test_full_diagnostic_uses_fixed_readonly_script(self):
+        import helpdesk_ps
+        captured = {}
+        def fake_remote(target, body, timeout, argument):
+            captured.update(target=target, body=body, timeout=timeout, argument=argument)
+            return {'ok': 1}
+        with patch.object(app, 'remote_script', side_effect=fake_remote):
+            app.full_diagnostic('10.0.0.5', ['dc01.corp', 'bad host!'])
+        self.assertIs(captured['body'], helpdesk_ps.FULL_DIAGNOSTIC_PS)
+        self.assertEqual(captured['timeout'], 95)
+        cfg = json.loads(captured['argument'])
+        self.assertEqual(cfg['corporateHosts'], ['dc01.corp'])
+        # Diagnóstico é somente leitura: nenhuma remoção/alteração no script.
+        for bad in ('Remove-Item', 'Set-MpPreference', 'Stop-Service', 'Disable-'):
+            self.assertNotIn(bad, helpdesk_ps.FULL_DIAGNOSTIC_PS)
+
+    def test_overview_uses_fixed_script_without_serial(self):
+        import helpdesk_ps
+        captured = {}
+        def fake_remote(target, body, timeout, argument):
+            captured.update(body=body, argument=argument)
+            return {'ok': 1}
+        with patch.object(app, 'remote_script', side_effect=fake_remote):
+            app.overview('10.0.0.5')
+        self.assertIs(captured['body'], helpdesk_ps.OVERVIEW_PS)
+        self.assertEqual(json.loads(captured['argument'])['includeSerial'], False)
+
     def test_zebra_live_status_rejects_non_internal_ip(self):
         import network_tools
         for bad in ('8.8.8.8', 'nao-ip', ''):

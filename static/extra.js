@@ -11,7 +11,30 @@ S.diagnostics=null;
 S.cleanupPreview=null;
 S.restorePoints=null;
 S.zplRest=null;
+S.fullDiag=null;
 const assetBlobURLs=new Map();
+const DIAG_CLS={ok:'green',atencao:'yellow',problema:'red',info:'blue'};
+const DIAG_LBL={ok:'OK',atencao:'Atenção',problema:'Problema',info:'Info'};
+const DIAG_ORDER={problema:0,atencao:1,info:2,ok:3};
+function fullDiagView(state){
+ if(!state)return '';
+ if(state.error)return `<div class="note red"><strong>Diagnóstico não concluído:</strong> ${esc(state.error)}</div>`;
+ const r=state.result||{};
+ const sum=r.Resumo||{};
+ const checks=Array.isArray(r.Verificacoes)?r.Verificacoes:[];
+ const chips=`<div class="diag-summary"><span class="chip green">${Number(sum.Aprovados||0)} OK</span><span class="chip yellow">${Number(sum.Atencao||0)} atenção</span><span class="chip red">${Number(sum.Problemas||0)} problema(s)</span><span class="chip">${Number(sum.Total||checks.length)} verificações</span></div>`;
+ const sorted=checks.slice().sort((a,b)=>(DIAG_ORDER[a.Estado]??9)-(DIAG_ORDER[b.Estado]??9));
+ const items=sorted.map(c=>{
+  const cls=DIAG_CLS[c.Estado]||'';
+  return `<div class="diag-item ${cls}"><div class="diag-head"><span class="chip ${cls}">${DIAG_LBL[c.Estado]||esc(c.Estado)}</span><strong>${esc(c.Item)}</strong><small class="muted">${esc(c.Categoria)}</small></div>`+
+   (c.Detalhe?`<div class="diag-detail">${esc(c.Detalhe)}</div>`:'')+
+   (c.CausaProvavel?`<div class="diag-line"><em>Causa provável:</em> ${esc(c.CausaProvavel)}</div>`:'')+
+   (c.Sugestao?`<div class="diag-line"><em>Sugestão:</em> ${esc(c.Sugestao)}</div>`:'')+
+   (c.ComandoRecomendado?`<div class="diag-line"><code>${esc(c.ComandoRecomendado)}</code></div>`:'')+
+  `</div>`;
+ }).join('');
+ return `${chips}<div class="diag-list">${items}</div><p class="hint">${esc(r.Nota||'')}${r.Inicio?` Coleta: ${esc(r.Inicio)} → ${esc(r.Fim||'')}.`:''}</p>`;
+}
 function asText(v) {return esc(v===null||v===undefined?'—':v);}
 function percentText(v) {return v===null||v===undefined?'Sem dados':`${Number(v).toLocaleString('pt-BR')}%`;}
 function durationText(v) {return v===null||v===undefined?'Sem dados':`${Number(v).toLocaleString('pt-BR')} h`;}
@@ -179,6 +202,14 @@ act=async function(action,data={}){
   const m=currentMachine();if(!m)return;
   return busyCall(()=>diagnosticsCall(data.type,m.target),'');
  }
+ if(action==='full-diagnostic'){
+  const m=currentMachine();if(!m)return;
+  return busyCall(async()=>{
+   try{const d=await request('diagnostics/full?target='+encodeURIComponent(m.target));S.fullDiag={target:m.target,result:d.result};}
+   catch(e){S.fullDiag={target:m.target,error:e.message};}
+   render();
+  },'Diagnóstico completo concluído.');
+ }
  if(action==='cleanup-run'||action==='quick-optimize'){
   const m=currentMachine();if(!m)return;
   const days=Number(document.querySelector('#quick-cleanup-days')?.value||document.querySelector('#cleanup-days')?.value||S.quickDays||14);S.quickDays=days;
@@ -221,7 +252,7 @@ act=async function(action,data={}){
 };
 main.addEventListener('change',e=>{
  if(['asset-picker','maintenance-picker'].includes(e.target.id)){
-  if(typeof setActiveTarget==='function'){setActiveTarget(e.target.value);}else{S.selected=e.target.value||null;S.inventory=null;S.diagnostics=null;S.cleanupPreview=null;S.restorePoints=null;S.printers=null;render();}
+  if(typeof setActiveTarget==='function'){setActiveTarget(e.target.value);}else{S.selected=e.target.value||null;S.inventory=null;S.diagnostics=null;S.cleanupPreview=null;S.restorePoints=null;S.printers=null;S.fullDiag=null;render();}
  }
  if(e.target.id==='cleanup-days'){S.quickDays=Number(e.target.value)||14;}
  if(e.target.classList.contains('category-select')){
@@ -273,6 +304,9 @@ function quickPanel() {
  ${machinePicker('quick-machine-picker')}<small class="hint">A seleção é individual. Todas as ações exigem permissões já concedidas e são auditadas.</small></div>
  ${!m?'<div class="empty">Selecione uma máquina na tabela ou na caixa acima para habilitar os comandos.</div>':`
  <div class="quick-subtitle">${ico('monitor')} ${esc(m.name)} <span class="muted">· ${esc(m.target)}</span></div>
+ <button class="btn primary full-diag-btn" data-act="full-diagnostic">${ico('check')} Diagnóstico completo (1 clique)</button>
+ <p class="hint">17 verificações automáticas e somente leitura: identificação, rede, DNS, domínio, impressão, disco, CPU, memória, serviços, drivers, atualizações e eventos. Nenhuma correção é aplicada.</p>
+ ${S.fullDiag?.target===target?`<div class="quick-output full-diag-output">${fullDiagView(S.fullDiag)}</div>`:''}
  <h3 class="quick-group-title">Diagnóstico</h3><div class="quick-grid">
  ${quickBtn('wifi','Ping','verify','Conectividade ICMP')}
  ${quickBtn('list','Inventário','inventory','Hardware e Windows')}
@@ -326,7 +360,7 @@ function machines(){
 // Aciona a mesma seleção da lista de máquinas e da caixa de ferramentas.
 main.addEventListener('change',e=>{
  if(e.target.id==='quick-machine-picker'){
-  if(typeof setActiveTarget==='function'){setActiveTarget(e.target.value);}else{S.selected=e.target.value||null;S.inventory=null;S.diagnostics=null;S.cleanupPreview=null;S.restorePoints=null;S.printers=null;render();}
+  if(typeof setActiveTarget==='function'){setActiveTarget(e.target.value);}else{S.selected=e.target.value||null;S.inventory=null;S.diagnostics=null;S.cleanupPreview=null;S.restorePoints=null;S.printers=null;S.fullDiag=null;render();}
  }
  if(e.target.id==='quick-cleanup-days')S.quickDays=Number(e.target.value)||14;
 });

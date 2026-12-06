@@ -37,6 +37,7 @@ import device_discovery
 import software_jobs
 import network_tools
 import temp_cleanup
+import helpdesk_ps
 
 # Arquivos da aplicação empacotada podem ficar no diretório protegido _internal.
 # Os dados reais nunca devem ser criados dentro desse diretório nem em Program Files.
@@ -713,6 +714,27 @@ def performance_check(target):
     return maintenance.call(remote_script, target, maintenance.PERFORMANCE_PS, timeout=65)
 
 
+def _corporate_hosts(raw):
+    hosts = []
+    for item in (raw or [])[:6]:
+        h = str(item).strip()
+        if h and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.-]{0,126}', h):
+            hosts.append(h)
+    return hosts
+
+
+def overview(target):
+    # Visão geral do dashboard; não coleta número de série por padrão.
+    return maintenance.call(remote_script, target, helpdesk_ps.OVERVIEW_PS,
+                            {'includeSerial': False}, timeout=70)
+
+
+def full_diagnostic(target, corporate_hosts=None):
+    # Diagnóstico completo automático, somente leitura (17 verificações).
+    return maintenance.call(remote_script, target, helpdesk_ps.FULL_DIAGNOSTIC_PS,
+                            {'corporateHosts': _corporate_hosts(corporate_hosts)}, timeout=95)
+
+
 def cleanup_temps(target, days=14, commit=False):
     days = maintenance.validate_days(days)
     validate_target(target, registered=True)
@@ -1111,6 +1133,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/diagnostics/disk-guided':
             return self.run_read_admin('Diagnóstico orientado HD 100%', target,
                  lambda: maintenance.call(remote_script, target, software_catalog.DISK_GUIDED_PS, timeout=85))
+        if path == '/api/diagnostics/overview':
+            return self.run_read_admin('Visão geral do computador', target, lambda: overview(target))
+        if path == '/api/diagnostics/full':
+            hosts = params.get('host') or []
+            return self.run_read_admin('Diagnóstico completo', target,
+                                       lambda: full_diagnostic(target, hosts))
         if path == '/api/diagnostics/disk-100':
             return self.run_read_admin('Diagnóstico HD 100%', target, lambda: disk_100_check(target))
         if path == '/api/diagnostics/performance':

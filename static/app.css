@@ -103,3 +103,17 @@
 /* As categorias agora ocupam linhas inteiras, com uma malha de programas como no WinUtil. */
 .sw-main-layout{grid-template-columns:225px minmax(0,1fr)}.sw-sidecol{grid-column:1;grid-row:1;top:12px}.sw-main-col{grid-column:2;grid-row:1}.sw-groups{display:flex;flex-direction:column;gap:10px}.sw-group{width:100%}.sw-group-title{height:36px;background:#1c2025;color:#ef7286;border-bottom:0;font-size:13px}.sw-group-list{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;padding:5px 8px 10px}.sw-checkrow{background:#24272d;border:1px solid #51545c;min-height:44px;padding:7px 8px}.sw-checkrow.sw-active{background:#5b1725;border-color:#c54a5c}.sw-row-text strong{font-size:11px}.sw-row-text small{font-size:9.5px}.sw-checkrow input{width:14px;height:14px}.sw-cat-tabs{gap:5px}.sw-cat-tab{padding:5px 9px}.scripts-first{margin-bottom:13px}.scripts-first .panel-body{padding:14px}.scripts-hero{display:grid;grid-template-columns:1fr 1fr;gap:15px;align-items:stretch}.scripts-hero>.panel{height:100%}.scripts-hero .restore-quick-list{margin-top:12px}.scripts-hero .restore-quick small{display:block;color:#98a1ad;margin-top:4px}.scripts-hero .toolbar-group{align-items:end}.scripts-hero .toolbar-group>.btn{min-height:41px}.scripts-hero .toolbar-group label{display:flex;flex-direction:column;gap:6px}.scripts-hero .toolbar-group label .select{min-width:100px}
 @media(max-width:1540px){.sw-group-list{grid-template-columns:repeat(4,minmax(0,1fr))}}@media(max-width:1260px){.sw-group-list{grid-template-columns:repeat(3,minmax(0,1fr))}.top-status{display:none}.global-target label{display:none}}@media(max-width:1080px){.sw-main-layout{grid-template-columns:1fr}.sw-sidecol,.sw-main-col{grid-column:1;grid-row:auto}.sw-sidecol{grid-row:1;position:static}.sw-main-col{grid-row:2}.sw-group-list{grid-template-columns:repeat(3,minmax(0,1fr))}.scripts-hero{grid-template-columns:1fr}.winutil-official{flex-direction:column;align-items:stretch}}@media(max-width:750px){.topbar{flex-wrap:wrap}.global-target{order:3;max-width:none;width:100%}.sw-group-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Diagnóstico completo (1 clique) */
+.full-diag-btn{width:100%;justify-content:center;font-weight:700;min-height:44px;margin:4px 0 6px}
+.full-diag-output{margin:12px 0 4px}
+.diag-summary{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:12px}
+.diag-list{display:flex;flex-direction:column;gap:9px}
+.diag-item{border:1px solid #333942;border-left-width:3px;border-radius:9px;padding:11px 12px;background:#191d22}
+.diag-item.green{border-left-color:#2f9e63}.diag-item.yellow{border-left-color:#c7a73f}.diag-item.red{border-left-color:#d1495f}.diag-item.blue{border-left-color:#4a7fc0}
+.diag-head{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-bottom:5px}
+.diag-head strong{font-size:13px}
+.diag-detail{font-size:12.5px;color:#d6dae0;line-height:1.5}
+.diag-line{font-size:12px;color:#aab0b8;line-height:1.5;margin-top:4px}
+.diag-line em{color:#c9ced5;font-style:normal;font-weight:600}
+.diag-line code{background:#0c1013;border:1px solid #30363c;border-radius:6px;padding:2px 6px;font:12px/1.5 Consolas,monospace;color:#e0e3e5;overflow-wrap:anywhere}
